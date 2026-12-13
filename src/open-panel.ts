@@ -1,29 +1,11 @@
 // ワーカーから、このプラグインのパネルを右のサイドバーに開く。
 // プラグインの API には自分のパネルを開く機能がないので、orca コマンド（plugin open）を呼ぶ。
-import { execFile } from 'node:child_process'
+import { orcaCli } from './agents/orca-cli'
 
 /** orca-plugin.json の id。plugin-key は「<publisher>.<id>」 */
 const PLUGIN_ID = 'orukai'
 /** orca-plugin.json のパネルの id */
 const PANEL_ID = 'orukai'
-/** PATH に orca がないときに試す場所（macOS のアプリに入っているもの） */
-const FALLBACK_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca'
-
-function run(cli: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(cli, args, { timeout: 10000 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))))
-  })
-}
-
-async function orcaCli(args: string[]): Promise<string> {
-  const cli = process.env.ORCA_CLI_COMMAND || 'orca'
-  try {
-    return await run(cli, args)
-  } catch (error) {
-    if (cli === FALLBACK_CLI) throw error
-    return run(FALLBACK_CLI, args)
-  }
-}
 
 /** 動いているこのプラグインの key。手元のフォルダから入れたものとリポジトリから入れたもので違う */
 export function findPluginKey(listJson: string): string | null {

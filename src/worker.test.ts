@@ -1,9 +1,28 @@
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import { replaceCommandRunner } from './agents/orca-cli'
 import { AGENTS } from './agents/registry'
 import * as main from './worker'
 
 /** 登録したエージェントの一覧。登録に足しても、ここを直さずに済むよう登録から作る */
 const registeredAgents = AGENTS.map((a) => ({ id: a.id, label: a.label }))
+
+/**
+ * orca コマンドの実行を、本物を起動しない偽物に差し替える。ワーカーは起動時にパネルの key を調べる
+ * （orca plugin list）ので、差し替えないとテストのたびに本物の orca コマンドが動く。
+ * 呼ばれた実行ファイルと引数を cliCalls に残す
+ */
+const cliCalls: { cli: string; args: string[] }[] = []
+replaceCommandRunner(async (cli, args) => {
+  cliCalls.push({ cli, args })
+  throw Object.assign(new Error(`fake orca: ${args.join(' ')}`), { code: 'ENOENT' })
+})
+
+/** 'start.targets' に要る host の答え */
+const startTargetsResults = {
+  'workspace.list': { workspaces: [], truncated: false },
+  'project.list': { projects: [], truncated: false },
+  'workspace.readContext': null
+}
 
 const ws = (id: string, name: string, terminalCount = 1) => ({
   id,
@@ -49,6 +68,16 @@ test('ワークスペースをまたいで、対応するエージェントの�
   assert.equal(failedWorkspaces, 1)
   // ターミナルのない w3 には聞かない
   assert.ok(!host.calls.some((c) => c.method === 'agents.list' && (c.params as { workspaceId: string }).workspaceId === 'w3'))
+  await worker.deactivate()
+})
+
+test('ワーカーの起動時に調べるパネルの key は、差し替えた orca コマンドに聞く', async () => {
+  const worker = await mountWorker(main, { host: mockHost({ results: startTargetsResults }) })
+  // key の調べは裏で進むので、依頼を 1 つ済ませてから見る
+  await worker.request('start.targets')
+  // 本物の orca コマンドでなく偽物に向いている。呼ぶ回数は ORCA_CLI_COMMAND で変わる（アプリに入っているものを
+  // 直に指していればやり直さない）ので数えず、受け取ったことだけを見る。やり直しの回数は src/logic.test.ts で確かめる
+  assert.ok(cliCalls.some((c) => c.args.join(' ') === 'plugin list --json'))
   await worker.deactivate()
 })
 

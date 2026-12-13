@@ -42,6 +42,7 @@ declare module 'node:assert/strict' {
     equal(actual: unknown, expected: unknown, message?: string): void
     deepEqual(actual: unknown, expected: unknown, message?: string): void
     ok(value: unknown, message?: string): void
+    rejects(promise: Promise<unknown>, expected?: Record<string, unknown>, message?: string): Promise<void>
   }
   export default assert
 }
@@ -49,7 +50,7 @@ declare module 'node:child_process' {
   export function execFile(
     file: string,
     args: string[],
-    options: { timeout?: number },
+    options: { timeout?: number; killSignal?: string },
     callback: (error: Error | null, stdout: string | Uint8Array) => void
   ): void
 }

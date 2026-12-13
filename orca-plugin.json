@@ -1,0 +1,72 @@
+{
+  "manifestVersion": 2,
+  "id": "orca-ha-orca",
+  "name": "Orca ha Orca",
+  "version": "0.6.0",
+  "description": "Never miss an agent session waiting for your reply. Lists agent sessions across all workspaces, jumps to the tab on click, and starts new requests.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "sessions",
+        "title": "Orca ha Orca",
+        "icon": "agent",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "panel.open",
+        "title": "Orca ha Orca: Open panel"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "needs",
+        "icon": "bell",
+        "text": "Needs reply",
+        "tone": "neutral",
+        "alignment": "left",
+        "tooltip": "Agent sessions that need your reply",
+        "command": "panel.open"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "workspace:create"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "orca-ha-orca",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --import ./scripts/node-resolve-ts.mjs --test src/logic.test.ts"
+  }
+}

@@ -1,0 +1,24 @@
+name: CI
+
+# Orca に依存しない判定のテストを、素の Node で流す。
+# パネルとワーカーのテスト（orca/testing を使うもの）と型の確認は Orca が要るので、手元で流す
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: マニフェストが JSON として読めるか
+        run: node -e "JSON.parse(require('fs').readFileSync('orca-plugin.json','utf8'))"
+      - run: npm test

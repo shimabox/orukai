@@ -4,7 +4,9 @@
 
 OrcaでClaudeなどのコーディングエージェントを何本も並行して動かしているときに、自分の返事を待っている会話を見逃さないようにします。入れると、Orcaの右のサイドバーに「orukai」というパネルが増えます。
 
-<img src="docs/screenshot.png" alt="orukaiのパネル。上に「新しく頼む」欄があり、その下に会話が「返事が要る」「作業中」「待機中」に分かれて並ぶ" width="380">
+| 日本語表示 | 英語表示 |
+|---|---|
+| <img src="docs/screenshot.png" alt="日本語表示のorukaiのパネル。上に「新しく頼む」欄があり、その下に会話が「返事が要る」「作業中」「待機中」に分かれて並ぶ" width="340"> | <img src="docs/screenshot.en.png" alt="英語表示のorukaiのパネル。上に「New request」欄があり、その下に会話が「Needs reply」「Working」「Idle」に分かれて並ぶ" width="340"> |
 
 ## 対応するエージェント
 

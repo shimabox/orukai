@@ -83,5 +83,33 @@ export default defineCheck({
         focusedWorkspaceId: 'w-d6'
       })
     }
+  },
+  // README（英語）のスクリーンショット用。demo と同じ並びで、題と質問を英語にしたもの
+  demoEn: {
+    requests: {
+      'tasks.list': () => ({
+        agents: [CLAUDE, CODEX],
+        failedWorkspaces: 0,
+        tasks: [
+          task('e1', 'Fix the error message on the login page', ['my-app', 'fix/login-error'], 'done', 3 * MINUTE, 'Is it OK to push this?'),
+          task('e2', 'Update dependencies', ['my-app', 'chore/deps'], 'done', 8 * MINUTE, 'Should I include major updates as well?', 'codex'),
+          task('e3', 'Add tests for the search API', ['my-app', 'test/search-api'], 'working', 2 * MINUTE),
+          task('e4', 'Rewrite the setup steps in the README', ['docs', 'main'], 'working', 12 * MINUTE, null, 'codex'),
+          task('e5', 'Refactor the settings page', ['my-app', 'refactor/settings'], 'done', 40 * MINUTE),
+          task('e6', 'Find out why CI is slow', ['my-app', 'main'], 'done', 5 * HOUR, null, 'codex'),
+          task('e7', 'Draft the release notes', ['docs', 'release-notes'], 'done', 30 * HOUR),
+          task('e8', 'Clean up old branches', ['my-app', 'main'], 'done', 50 * HOUR)
+        ]
+      }),
+      'start.targets': () => ({
+        agents: [CLAUDE, CODEX],
+        workspaces: [
+          { id: 'w-e1', label: 'my-app / fix/login-error' },
+          { id: 'w-e6', label: 'my-app / main' }
+        ],
+        projects: [{ id: 'p1', label: 'my-app', hostId: 'local' }],
+        focusedWorkspaceId: 'w-e6'
+      })
+    }
   }
 })

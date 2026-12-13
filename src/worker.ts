@@ -3,6 +3,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentInfo, StartInput, StartTargets, Task } from './protocol'
 import { AGENTS, findAgent } from './agents/registry'
+import type { AgentAdapter } from './agents/types'
+import { createInstalledAgents, selectableAgents, type InstalledAgentsLookup } from './agents/availability'
 import { resolveLocale, type Locale } from './i18n'
 import { statusBarFor } from './status'
 import { findQuestion } from './question'
@@ -11,8 +13,16 @@ import { openOwnPanel, warmPluginKey } from './open-panel'
 /** 一度に agents.list を投げる数。ワークスペースが多くても Orca を詰まらせない */
 const CONCURRENCY = 6
 
-function agentInfos(): AgentInfo[] {
-  return AGENTS.map(({ id, label }) => ({ id, label }))
+function agentInfos(agents: readonly AgentAdapter[] = AGENTS): AgentInfo[] {
+  return agents.map(({ id, label }) => ({ id, label }))
+}
+
+/** Orca がこのマシンで起動できると検出したエージェントの一覧を聞く。結果はしばらく覚えておく */
+let installedAgents: InstalledAgentsLookup = createInstalledAgents()
+
+/** 一覧の聞き方を差し替える。テストで、本物の orca コマンドを呼ばずに済ませるため */
+export function replaceInstalledAgents(next: InstalledAgentsLookup): void {
+  installedAgents = next
 }
 
 async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: AgentInfo[]; failedWorkspaces: number }> {
@@ -75,6 +85,11 @@ async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: 
   return { tasks: found.map(({ task }) => task), agents: agentInfos(), failedWorkspaces }
 }
 
+/** この Mac の外の起動先か。'local' と、何も記録していない null（この Mac のフォルダ）のほかは外とみなす */
+function isRemoteHost(hostId: string | null | undefined): boolean {
+  return hostId != null && hostId !== 'local'
+}
+
 async function startTargets(orca: OrcaWorkerApi): Promise<StartTargets> {
   const [{ workspaces }, { projects }, context] = await Promise.all([
     orca.host.call('workspace.list', {}),
@@ -82,6 +97,7 @@ async function startTargets(orca: OrcaWorkerApi): Promise<StartTargets> {
     orca.host.call('workspace.readContext', {})
   ])
   const projectName = new Map(projects.map((p) => [p.id, p.name]))
+  const startableProjects = projects.filter((p) => p.kind === 'git' && !p.hidden)
   const list = workspaces
     .map((w) => {
       const project = w.project ?? (w.projectId ? projectName.get(w.projectId) : null)
@@ -89,11 +105,15 @@ async function startTargets(orca: OrcaWorkerApi): Promise<StartTargets> {
     })
     .sort((a, b) => a.label.localeCompare(b.label, 'ja'))
   const focusedId = context?.workspaceId ?? null
+  // 起動できないエージェントを選べないよう、Orca がこのマシンで起動できると検出したものだけを出す。
+  // ただし、この Mac の外の起動先（SSH 先など）があれば、そこで起動できるかは分からないので、聞かずに全部を出す
+  const agents = [...workspaces, ...startableProjects].some((t) => isRemoteHost(t.hostId))
+    ? AGENTS
+    : selectableAgents(AGENTS, await installedAgents().catch(() => null))
   return {
-    agents: agentInfos(),
+    agents: agentInfos(agents),
     workspaces: list,
-    projects: projects
-      .filter((p) => p.kind === 'git' && !p.hidden)
+    projects: startableProjects
       .map((p) => ({ id: p.id, label: p.name, hostId: p.hostId }))
       .sort((a, b) => a.label.localeCompare(b.label, 'ja')),
     focusedWorkspaceId: list.some((w) => w.id === focusedId) ? focusedId : null

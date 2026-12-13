@@ -1,5 +1,7 @@
 # orukai
 
+日本語 | [English](README.en.md)
+
 返事を待っているエージェントを見逃さないための、[Orca](https://github.com/stablyai/orca)のプラグインです。
 
 OrcaでClaudeなどのコーディングエージェントを何本も並行して動かしているときに、自分の返事を待っている会話を見逃さないようにします。入れると、Orcaの右のサイドバーに「orukai」というパネルが増えます。

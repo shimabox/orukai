@@ -1,0 +1,111 @@
+# orukai
+
+[日本語](README.md) | English
+
+An [Orca](https://github.com/stablyai/orca) plugin that keeps you from missing the agents waiting for your reply.
+
+When you run several coding agents such as Claude in parallel in Orca, orukai makes sure you notice the conversations that are waiting for you. Installing it adds a panel named “orukai” to Orca's right sidebar.
+
+| English | Japanese |
+|---|---|
+| <img src="docs/screenshot.en.png" alt="The orukai panel in English. A “New request” form at the top, and below it the conversations grouped into “Needs reply”, “Working” and “Idle”" width="340"> | <img src="docs/screenshot.png" alt="The orukai panel in Japanese, with the same layout" width="340"> |
+
+## Supported agents
+
+| Agent | Status |
+|---|---|
+| Claude Code | Supported |
+| Codex | Supported |
+
+Other agents can be listed by adding an adapter ([docs/development.md](docs/development.md), in Japanese).
+
+## About the name
+
+`orukai` comes from the Japanese phrase “Oru kai?”, which means “Is anyone there?”. It asks Orca whether any agent is waiting for your reply.
+
+## The problem
+
+When you run an agent in each workspace, these things happen.
+
+- You do not notice an agent that has stopped on a question. It asks “Is it OK to push?” and then waits for hours.
+- To find out which ones have finished, you open the workspaces one by one. Orca keeps showing “working” after the reply is complete if a background command is still running.
+- You search for the tab a conversation was in. The more conversations you have, the longer it takes to find the one you want.
+- Every new request means opening a workspace and starting an agent by hand.
+
+## How orukai helps
+
+The right sidebar lists the conversations with agents from all your workspaces, grouped by what you need to do next. Click a row to jump to that conversation's tab.
+
+In the “New request” form above the list, pick a place (an existing workspace or a new worktree) and an agent (Claude Code or Codex), write what you want, and orukai starts the agent and sends that first prompt. The screen stays where it is, so you can make the next request right away. The new conversation appears under “Working”.
+
+| Group | Conversations in it | What you do |
+|---|---|---|
+| Needs reply | The agent ended its reply with a question or a request, or it is stopped on a confirmation such as a tool permission. The sentence you are being asked is shown | Reply |
+| Working | The agent is still writing its reply | Wait |
+| Idle | The agent finished its reply and is not asking anything (stopped within the last day). Collapsible | Ask for the next thing, or close it |
+| Idle (over 1 day) | Idle conversations that stopped more than a day ago. Collapsed by default | Close it if you no longer need it |
+
+When any conversation needs a reply, a bell icon and “Needs reply N” appear at the left end of Orca's status bar, so you notice even with the right sidebar closed. Click it to open this panel. With none, it shows “Needs reply 0” in gray.
+
+The panel is in Japanese when Orca's display language is Japanese, and in English otherwise.
+
+The list is refreshed when an agent's status changes and when a tab is opened or closed. While the panel is visible, it is also refreshed every 30 seconds. Only the conversations in your own Orca are listed. You never see anyone else's.
+
+## Install
+
+```sh
+orca plugin install shimabox/orukai
+```
+
+1. The first run stops with `approval_required` and prints what the plugin will be allowed to do, along with a command that ends in `--approve <fingerprint>`. Check the list, then run that command.
+2. Open “orukai” in Orca's right sidebar.
+
+The plugin asks for these five permissions.
+
+| Permission | Used for |
+|---|---|
+| Run its own code on this Mac | Collecting conversations and reading transcripts |
+| Read workspaces and the status of the agents in them (`workspace:read`, `agent:read`) | Building the list |
+| Open workspaces and focus terminals (`workspace:write`) | Jumping to a tab when you click a row |
+| Start agents (`agent:launch`) | Starting an agent from “New request” |
+| Create workspaces, that is, new branches and worktrees (`workspace:create`) | Choosing a new worktree in “New request” |
+
+## Update
+
+```sh
+orca plugin update <plugin-key>
+```
+
+The plugin key is `shimabox.orukai` (`orca plugin list` shows it too). When a new version asks for more permissions, the update stops the same way as the first install and prints the permissions with a command that ends in `--approve <fingerprint>`. Check the list, then run that command.
+
+## Uninstall
+
+```sh
+orca plugin uninstall <plugin-key>
+```
+
+To stop it temporarily, use `orca plugin disable <plugin-key>`, and `orca plugin enable <plugin-key>` to bring it back. A copy loaded from a local folder for development (its plugin key starts with `local.`) is removed with `orca plugin dev unload <folder>`.
+
+## How it tells conversations apart
+
+In addition to the status Orca reports, orukai reads the end of each agent's transcript. It only reads local files and sends nothing anywhere.
+
+| Agent | Where the transcript is |
+|---|---|
+| Claude Code | Under `~/.claude/projects/`, or under `CLAUDE_CONFIG_DIR` if it is set |
+| Codex | Under `~/.codex/sessions/`, or under `CODEX_HOME` if it is set |
+
+It reads two things from the transcript.
+
+- Whether the reply is complete. Orca keeps showing “working” after the reply is complete if a background command is still running.
+- Whether the last reply ends with a question or a request. If its last three lines contain wording such as “?”, “let me know” or “please confirm”, the conversation goes under “Needs reply”. This is judged from wording, so it can be wrong.
+
+When a transcript cannot be read (not found, compressed, and so on), the conversation stays in the list and is grouped by the status Orca reports alone. Whether it ends with a question is not checked.
+
+## Development
+
+The detailed rules for telling conversations apart, how to work on the plugin, and how to add support for another agent are described in [docs/development.md](docs/development.md) (in Japanese).
+
+## License
+
+[MIT](LICENSE)

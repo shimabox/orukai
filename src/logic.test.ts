@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { findQuestion } from './question'
 import { dictionaryKeys, messages, resolveLocale } from './i18n'
-import { findPluginKey } from './open-panel'
+import { findPluginKey, openOwnPanel } from './open-panel'
 import { needsReplyTasks, statusBarFor } from './status'
 import fsPromises, { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -12,6 +12,18 @@ import { join } from 'node:path'
 import { encodeProjectDir, readState } from './agents/claude'
 import { codex, codexSessionsRoot, findRollout, NOT_FOUND_TTL_MS, readCodexState } from './agents/codex'
 import { AGENTS, findAgent } from './agents/registry'
+import {
+  createInstalledAgents,
+  INSTALLED_ARGS,
+  INSTALLED_KILL_SIGNAL,
+  INSTALLED_TIMEOUT_MS,
+  INSTALLED_TTL_MS,
+  parseInstalledAgents,
+  selectableAgents,
+  type InstalledAgentsDeps
+} from './agents/availability'
+import { latestOnly } from './agents/latest-only'
+import { createOrcaCli, FALLBACK_CLI, replaceCommandRunner, type KillSignal, type OrcaCliDeps } from './agents/orca-cli'
 
 const lastAssistantText = (jsonl: string) => readState(jsonl).lastReply
 
@@ -531,4 +543,400 @@ test('Codex のアダプタは、判定に使う行が 1 つもない記録で�
   )
   // 純粋な関数の戻り値は変えない
   assert.deepEqual(readCodexState(cxLines(cx('turn_context', { cwd: '/x' }))), { lastReply: null, turnEnded: false, turnEndedAt: null })
+})
+
+/** `orca agent installed --json` の出力の形 */
+const installedJson = (agents: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ ok: true, result: { agents }, ...extra })
+
+test('orca agent installed の出力から、エージェントの id の集合を読む', () => {
+  const json = installedJson([
+    { id: 'claude', name: 'Claude', default: true },
+    { id: 'codex', name: 'Codex', default: false },
+    { id: 'gemini', name: 'Gemini', default: false }
+  ])
+  assert.deepEqual([...(parseInstalledAgents(json) ?? [])], ['claude', 'codex', 'gemini'])
+  // 空の一覧は「どれもない」として読む（分からないとは区別する）
+  assert.deepEqual(parseInstalledAgents(installedJson([])), new Set())
+})
+
+test('orca agent installed の出力が読めなければ「分からない」（null）とする', () => {
+  const cases: Record<string, string> = {
+    'ok が false': JSON.stringify({ ok: false, error: { code: 'x' } }),
+    'ok がない': JSON.stringify({ result: { agents: [{ id: 'claude' }] } }),
+    'result がない': JSON.stringify({ ok: true }),
+    'result が null': JSON.stringify({ ok: true, result: null }),
+    'result が配列': JSON.stringify({ ok: true, result: [{ id: 'claude' }] }),
+    'agents がない': JSON.stringify({ ok: true, result: {} }),
+    'agents が配列でない': JSON.stringify({ ok: true, result: { agents: { id: 'claude' } } }),
+    'id が文字列でない要素': installedJson([{ id: 'claude' }, { id: 1 }]),
+    'id がない要素': installedJson([{ id: 'claude' }, { name: 'Codex' }]),
+    'オブジェクトでない要素': installedJson(['claude']),
+    'JSON として読めない': 'not json',
+    '空の文字列': '',
+    '途中で切れた JSON': '{"ok":true,"result":{"agents":[',
+    'JSON の null': 'null'
+  }
+  for (const [label, json] of Object.entries(cases)) assert.equal(parseInstalledAgents(json), null, label)
+})
+
+/**
+ * orca コマンドの呼び出しの偽物。answers を呼ばれた順に返し（関数なら呼んだ結果）、呼ばれた引数を残す。
+ * 時刻は time を書き換えて進める。締め切りのタイマーは掛かっているものを timers に残し、fire() で
+ * 時刻を進めて鳴らす（本物の時間は待たない）
+ */
+function fakeInstalledDeps(...answers: (string | (() => Promise<string>))[]) {
+  const calls: string[][] = []
+  const timers = new Map<number, { fn: () => void; ms: number }>()
+  let nextHandle = 1
+  const deps: InstalledAgentsDeps & { time: number; fire(): void } = {
+    time: 1_000_000,
+    async run(args) {
+      calls.push(args)
+      const answer = answers.shift()
+      if (answer === undefined) throw new Error('no answer')
+      return typeof answer === 'string' ? answer : answer()
+    },
+    now: () => deps.time,
+    timer: {
+      set(fn, ms) {
+        const handle = nextHandle++
+        timers.set(handle, { fn, ms })
+        return handle
+      },
+      clear(handle) {
+        timers.delete(handle as number)
+      }
+    },
+    fire() {
+      for (const [handle, timer] of [...timers]) {
+        timers.delete(handle)
+        deps.time += timer.ms
+        timer.fn()
+      }
+    }
+  }
+  return { deps, calls, timers }
+}
+
+/** 実行中の非同期処理（Promise の then の連なり）を済ませる */
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+test('Orca に起動できるエージェントを聞くときは orca agent installed --json を呼ぶ', async () => {
+  const { deps, calls } = fakeInstalledDeps(installedJson([{ id: 'claude' }]))
+  assert.deepEqual([...((await createInstalledAgents(deps)()) ?? [])], ['claude'])
+  assert.deepEqual(calls, [['agent', 'installed', '--json']])
+  assert.deepEqual(INSTALLED_ARGS, ['agent', 'installed', '--json'])
+})
+
+test('聞いた結果は 1 分の間覚えておき、過ぎたら聞き直す', async () => {
+  const { deps, calls } = fakeInstalledDeps(installedJson([{ id: 'claude' }]), installedJson([{ id: 'codex' }]))
+  const lookup = createInstalledAgents(deps)
+  assert.equal(INSTALLED_TTL_MS, 60 * 1000)
+  assert.deepEqual([...((await lookup()) ?? [])], ['claude'])
+  deps.time += INSTALLED_TTL_MS - 1
+  assert.deepEqual([...((await lookup()) ?? [])], ['claude'])
+  assert.equal(calls.length, 1)
+  deps.time += 1
+  assert.deepEqual([...((await lookup()) ?? [])], ['codex'])
+  assert.equal(calls.length, 2)
+})
+
+test('分からない結果（失敗、時間切れ、読めない出力）は覚えずに、次は聞き直す', async () => {
+  const { deps, calls } = fakeInstalledDeps(
+    async () => Promise.reject(new Error('timed out')),
+    'not json',
+    JSON.stringify({ ok: false }),
+    installedJson([{ id: 'codex' }])
+  )
+  const lookup = createInstalledAgents(deps)
+  assert.equal(await lookup(), null)
+  assert.equal(await lookup(), null)
+  assert.equal(await lookup(), null)
+  assert.deepEqual([...((await lookup()) ?? [])], ['codex'])
+  assert.equal(calls.length, 4)
+  // 読めた結果は覚える
+  assert.deepEqual([...((await lookup()) ?? [])], ['codex'])
+  assert.equal(calls.length, 4)
+})
+
+test('覚えた結果が古くなってから聞き直して分からなければ、古い結果は使わずに「分からない」とする', async () => {
+  const { deps } = fakeInstalledDeps(installedJson([{ id: 'claude' }]), 'not json')
+  const lookup = createInstalledAgents(deps)
+  assert.deepEqual([...((await lookup()) ?? [])], ['claude'])
+  deps.time += INSTALLED_TTL_MS
+  assert.equal(await lookup(), null)
+})
+
+test('聞いている最中に重ねて呼ばれたら、orca コマンドを 1 回だけ呼んで同じ結果を待つ', async () => {
+  let release: (json: string) => void = () => {}
+  const { deps, calls } = fakeInstalledDeps(() => new Promise<string>((resolve) => (release = resolve)))
+  const lookup = createInstalledAgents(deps)
+  const first = lookup()
+  const second = lookup()
+  release(installedJson([{ id: 'claude' }]))
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(a, b)
+  assert.deepEqual([...(a ?? [])], ['claude'])
+  assert.equal(calls.length, 1)
+  // 分からない結果を待っている最中でも、重ねて呼ばれたら 1 回だけ
+  const failing = fakeInstalledDeps(async () => Promise.reject(new Error('x')))
+  const failingLookup = createInstalledAgents(failing.deps)
+  assert.deepEqual(await Promise.all([failingLookup(), failingLookup()]), [null, null])
+  assert.equal(failing.calls.length, 1)
+})
+
+test('orca コマンドが締め切りまでに決着しなければ「分からない」とし、次の要求ではもう一度聞く。遅れて届いた結果は覚えない', async () => {
+  const late = deferred<string>()
+  const { deps, calls, timers } = fakeInstalledDeps(() => late.promise, installedJson([{ id: 'codex' }]))
+  const lookup = createInstalledAgents(deps)
+  const first = lookup()
+  // 締め切りは 5 秒。聞いている最中に重ねて呼ばれたものも、同じ締め切りで決着する
+  const second = lookup()
+  assert.equal(INSTALLED_TIMEOUT_MS, 5000)
+  assert.deepEqual([...timers.values()].map((t) => t.ms), [INSTALLED_TIMEOUT_MS])
+  deps.fire()
+  assert.deepEqual(await Promise.all([first, second]), [null, null])
+  assert.equal(calls.length, 1)
+  // 締め切りのあとに遅れて届いた結果は覚えない
+  late.resolve(installedJson([{ id: 'claude' }]))
+  await flush()
+  // 締め切りで返したあとは、聞いている最中の扱いを解いているので、次の要求でもう一度聞く
+  assert.deepEqual([...((await lookup()) ?? [])], ['codex'])
+  assert.equal(calls.length, 2)
+  // 2 回目の結果は覚える
+  assert.deepEqual([...((await lookup()) ?? [])], ['codex'])
+  assert.equal(calls.length, 2)
+})
+
+test('orca コマンドが締め切りより先に決着したら、締め切りのタイマーを止める', async () => {
+  const answer = deferred<string>()
+  const { deps, timers } = fakeInstalledDeps(() => answer.promise, async () => Promise.reject(new Error('x')))
+  const lookup = createInstalledAgents(deps)
+  const first = lookup()
+  assert.equal(timers.size, 1)
+  answer.resolve(installedJson([{ id: 'claude' }]))
+  assert.deepEqual([...((await first) ?? [])], ['claude'])
+  assert.equal(timers.size, 0)
+  // 失敗で決着したときも止める
+  deps.time += INSTALLED_TTL_MS
+  assert.equal(await lookup(), null)
+  assert.equal(timers.size, 0)
+})
+
+test('「新しく頼む」で選べるエージェントは、Orca の一覧にあるものを登録の順に並べる', () => {
+  const agents = [
+    { id: 'a', label: 'A' },
+    { id: 'b', label: 'B' },
+    { id: 'c', label: 'C' }
+  ]
+  const ids = (list: { id: string }[]) => list.map((a) => a.id)
+  // 一覧の順でなく登録の順。一覧にあって登録にないものは出さない
+  assert.deepEqual(ids(selectableAgents(agents, new Set(['c', 'x', 'a']))), ['a', 'c'])
+  // 分からないときと、登録のどれも一覧にないときは、登録の全部
+  assert.deepEqual(ids(selectableAgents(agents, null)), ['a', 'b', 'c'])
+  assert.deepEqual(ids(selectableAgents(agents, new Set())), ['a', 'b', 'c'])
+  assert.deepEqual(ids(selectableAgents(agents, new Set(['x']))), ['a', 'b', 'c'])
+  // 登録したアダプタの id は、Orca の一覧の id と同じ名前
+  assert.deepEqual(ids(selectableAgents(AGENTS, new Set(['codex']))), ['codex'])
+})
+
+/** execFile が返す失敗の形。見つからない（ENOENT）、終了コードが 0 でない、時間切れ（kill された） */
+const notFound = () => Object.assign(new Error('spawn orca ENOENT'), { code: 'ENOENT', errno: -2, syscall: 'spawn orca' })
+const exitFailure = () => Object.assign(new Error('Command failed'), { code: 1 })
+const timedOut = () => Object.assign(new Error('Command failed'), { code: null, killed: true, signal: 'SIGTERM' })
+
+/**
+ * コマンドの実行の偽物。answers を呼ばれた順に使い（Error なら reject、関数なら呼んだ結果）、
+ * 呼ばれた実行ファイルと待ち時間を残す。実行には elapsedMs だけ時刻が進む
+ */
+function fakeCliDeps(answers: (string | Error | (() => Promise<string>))[], elapsedMs = 0) {
+  const calls: { cli: string; args: string[]; timeoutMs: number }[] = []
+  const deps: OrcaCliDeps & { time: number } = {
+    time: 1_000_000,
+    env: {},
+    async run(cli, args, timeoutMs) {
+      calls.push({ cli, args, timeoutMs })
+      deps.time += elapsedMs
+      const answer = answers.shift()
+      if (answer === undefined) throw new Error('no answer')
+      if (answer instanceof Error) throw answer
+      return typeof answer === 'string' ? answer : answer()
+    },
+    now: () => deps.time
+  }
+  return { deps, calls }
+}
+
+test('orca コマンドが時間切れになったら、アプリに入っているものでやり直さずに失敗にする', async () => {
+  const { deps, calls } = fakeCliDeps([timedOut()], 5000)
+  const orcaCli = createOrcaCli(deps)
+  await assert.rejects(orcaCli(['agent', 'installed', '--json'], { timeoutMs: 5000, retry: 'not-found' }), { killed: true })
+  assert.deepEqual(calls, [{ cli: 'orca', args: ['agent', 'installed', '--json'], timeoutMs: 5000 }])
+})
+
+test('orca コマンドが見つからなければ、残りの時間でアプリに入っているものを試す', async () => {
+  const { deps, calls } = fakeCliDeps([notFound(), '{"ok":true}'], 300)
+  const orcaCli = createOrcaCli(deps)
+  assert.equal(await orcaCli(['agent', 'installed', '--json'], { timeoutMs: 5000, retry: 'not-found' }), '{"ok":true}')
+  assert.deepEqual(
+    calls.map((c) => [c.cli, c.timeoutMs]),
+    [
+      ['orca', 5000],
+      [FALLBACK_CLI, 4700]
+    ]
+  )
+  assert.deepEqual(calls[1].args, ['agent', 'installed', '--json'])
+  // 見つからないと分かるまでに時間を使い切っていれば、試さない
+  const spent = fakeCliDeps([notFound(), '{"ok":true}'], 5000)
+  await assert.rejects(createOrcaCli(spent.deps)(['agent', 'installed', '--json'], { timeoutMs: 5000, retry: 'not-found' }), { code: 'ENOENT' })
+  assert.equal(spent.calls.length, 1)
+})
+
+test('orca コマンドが見つからない以外の理由で失敗したら、やり直さずに失敗にする', async () => {
+  const { deps, calls } = fakeCliDeps([exitFailure()])
+  await assert.rejects(createOrcaCli(deps)(['agent', 'installed', '--json'], { timeoutMs: 5000, retry: 'not-found' }), { code: 1 })
+  assert.equal(calls.length, 1)
+  // ORCA_CLI_COMMAND でアプリに入っているものを直に指しているときは、見つからなくてもやり直さない
+  const direct = fakeCliDeps([notFound()])
+  direct.deps.env = { ORCA_CLI_COMMAND: FALLBACK_CLI }
+  await assert.rejects(createOrcaCli(direct.deps)(['agent', 'installed', '--json'], { timeoutMs: 5000, retry: 'not-found' }), { code: 'ENOENT' })
+  assert.deepEqual(direct.calls.map((c) => c.cli), [FALLBACK_CLI])
+})
+
+test('やり直しの条件を指定しなければ、どんな失敗でも待ち時間をまるごと使ってアプリに入っているものを試す', async () => {
+  for (const failure of [notFound(), exitFailure(), timedOut()]) {
+    const { deps, calls } = fakeCliDeps([failure, 'opened'], 10000)
+    assert.equal(await createOrcaCli(deps)(['plugin', 'open', 'x.orukai']), 'opened', failure.message)
+    assert.deepEqual(
+      calls.map((c) => [c.cli, c.timeoutMs]),
+      [
+        ['orca', 10000],
+        [FALLBACK_CLI, 10000]
+      ],
+      failure.message
+    )
+  }
+  // ORCA_CLI_COMMAND があればそれを先に使う。アプリに入っているものもだめなら、その失敗で reject する
+  const { deps, calls } = fakeCliDeps([exitFailure(), timedOut()])
+  deps.env = { ORCA_CLI_COMMAND: '/opt/bin/orca' }
+  await assert.rejects(createOrcaCli(deps)(['plugin', 'list', '--json'], { timeoutMs: 3000 }), { killed: true })
+  assert.deepEqual(calls.map((c) => c.cli), ['/opt/bin/orca', FALLBACK_CLI])
+})
+
+/**
+ * コマンドの実行の偽物。answers を呼ばれた順に使い（Error なら reject）、
+ * 時間切れのときに子プロセスへ送るシグナルとして渡されたものを signals に残す
+ */
+function fakeSignalDeps(answers: (string | Error)[]) {
+  const signals: (KillSignal | undefined)[] = []
+  const deps: OrcaCliDeps = {
+    env: {},
+    now: () => 1_000_000,
+    async run(_cli, _args, _timeoutMs, killSignal) {
+      signals.push(killSignal)
+      const answer = answers.shift()
+      if (answer === undefined) throw new Error('no answer')
+      if (answer instanceof Error) throw answer
+      return answer
+    }
+  }
+  return { deps, signals }
+}
+
+test('時間切れのシグナルを指定したら、実行とアプリに入っているものでのやり直しの両方に渡す', async () => {
+  // 見つからないときだけやり直す呼び方
+  const notFoundRetry = fakeSignalDeps([notFound(), '{"ok":true}'])
+  assert.equal(
+    await createOrcaCli(notFoundRetry.deps)(['agent', 'installed', '--json'], { timeoutMs: 5000, retry: 'not-found', killSignal: 'SIGKILL' }),
+    '{"ok":true}'
+  )
+  assert.deepEqual(notFoundRetry.signals, ['SIGKILL', 'SIGKILL'])
+  // どんな失敗でもやり直す呼び方
+  const anyRetry = fakeSignalDeps([exitFailure(), 'opened'])
+  assert.equal(await createOrcaCli(anyRetry.deps)(['plugin', 'open', 'x.orukai'], { killSignal: 'SIGKILL' }), 'opened')
+  assert.deepEqual(anyRetry.signals, ['SIGKILL', 'SIGKILL'])
+})
+
+test('時間切れのシグナルを指定しなければ、実行には渡さない（execFile の既定の SIGTERM になる）', async () => {
+  const { deps, signals } = fakeSignalDeps([exitFailure(), 'opened'])
+  assert.equal(await createOrcaCli(deps)(['plugin', 'open', 'x.orukai']), 'opened')
+  assert.deepEqual(signals, [undefined, undefined])
+})
+
+/** 差し替えた実行に渡されたもの。実行ファイルは ORCA_CLI_COMMAND で変わるので残さない */
+type RecordedRun = { args: string[]; timeoutMs: number; killSignal: KillSignal | undefined }
+
+test('起動できるエージェントの一覧の取得は、時間切れのときに子プロセスへ SIGKILL を送る', async () => {
+  const calls: RecordedRun[] = []
+  replaceCommandRunner(async (_cli, args, timeoutMs, killSignal) => {
+    calls.push({ args, timeoutMs, killSignal })
+    return installedJson([{ id: 'claude' }])
+  })
+  try {
+    assert.deepEqual([...((await createInstalledAgents()()) ?? [])], ['claude'])
+  } finally {
+    replaceCommandRunner(null)
+  }
+  assert.equal(INSTALLED_KILL_SIGNAL, 'SIGKILL')
+  assert.deepEqual(calls, [{ args: ['agent', 'installed', '--json'], timeoutMs: INSTALLED_TIMEOUT_MS, killSignal: 'SIGKILL' }])
+})
+
+test('パネルを開く呼び出しは、時間切れのシグナルを指定しない（今までどおり）', async () => {
+  const calls: RecordedRun[] = []
+  replaceCommandRunner(async (_cli, args, timeoutMs, killSignal) => {
+    calls.push({ args, timeoutMs, killSignal })
+    return args[1] === 'list' ? JSON.stringify({ result: [{ pluginKey: 'local.orukai', status: 'running' }] }) : 'opened'
+  })
+  try {
+    assert.equal(await openOwnPanel(), true)
+  } finally {
+    replaceCommandRunner(null)
+  }
+  assert.deepEqual(
+    calls.map((c) => [c.args[1], c.killSignal]),
+    [
+      ['list', undefined],
+      ['open', undefined]
+    ]
+  )
+})
+
+/** 外から解決できる Promise */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {}
+  let reject: (error: unknown) => void = () => {}
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+test('重ねて出した要求は、いちばん新しく出したものの応答だけをいちばん新しいとする', async () => {
+  const pending = [deferred<string>(), deferred<string>(), deferred<string>()]
+  let calls = 0
+  const request = latestOnly(() => pending[calls++].promise)
+  const first = request()
+  const second = request()
+  // 新しいほうが先に届き、古いほうがあとから届いても、古いほうはいちばん新しいとしない
+  pending[1].resolve('new')
+  pending[0].resolve('old')
+  assert.deepEqual(await second, { latest: true, value: 'new' })
+  assert.deepEqual(await first, { latest: false, value: 'old' })
+  // 届いたあとに出した要求は、また番号を進める
+  const third = request()
+  pending[2].resolve('next')
+  assert.deepEqual(await third, { latest: true, value: 'next' })
+  assert.equal(calls, 3)
+})
+
+test('重ねずに出した要求の応答は、いちばん新しいとする。失敗はそのまま返す', async () => {
+  const request = latestOnly(async () => 'only')
+  assert.deepEqual(await request(), { latest: true, value: 'only' })
+  assert.deepEqual(await request(), { latest: true, value: 'only' })
+  const failing = latestOnly(async () => Promise.reject(new Error('boom')))
+  await failing().then(
+    () => assert.ok(false, 'reject するはず'),
+    (error: unknown) => assert.equal((error as Error).message, 'boom')
+  )
 })

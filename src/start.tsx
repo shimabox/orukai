@@ -19,6 +19,7 @@ import {
 } from 'orca'
 import { messages, resolveLocale, type Messages } from './i18n'
 import type { AgentInfo, StartTargets } from './protocol'
+import { latestOnly } from './agents/latest-only'
 
 function m(): Messages {
   return messages(resolveLocale(env.locale))
@@ -76,9 +77,13 @@ function showResult(next: { tone: 'success' | 'danger'; text: string } | null): 
   }
 }
 
+/** 選べる場所を取る。重ねて呼ばれたときに、古い応答で新しい応答を上書きしないよう、いちばん新しい要求の応答だけを使う */
+const requestTargets = latestOnly(() => plugin.request('start.targets'))
+
 export async function loadTargets(): Promise<void> {
   try {
-    set(targets, await plugin.request('start.targets'))
+    const { latest, value } = await requestTargets()
+    if (latest) set(targets, value)
   } catch {
     // 選べる場所が取れなくても、一覧は使えるようにしておく
   }

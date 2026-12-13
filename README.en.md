@@ -36,7 +36,7 @@ When you run an agent in each workspace, these things happen.
 
 The right sidebar lists the conversations with agents from all your workspaces, grouped by what you need to do next. Click a row to jump to that conversation's tab.
 
-In the “New request” form above the list, pick a place (an existing workspace or a new worktree) and an agent (Claude Code or Codex), write what you want, and orukai starts the agent and sends that first prompt. The screen stays where it is, so you can make the next request right away. The new conversation appears under “Working”.
+In the “New request” form above the list, pick a place (an existing workspace or a new worktree) and an agent (Claude Code or Codex), write what you want, and orukai starts the agent and sends that first prompt. The agents offered are those Orca has detected it can start on this machine (agents turned off in Orca's settings are not offered). If Orca can't be asked, if none are detected, or if there is a place outside this Mac (such as an SSH host), all agents are offered. The screen stays where it is, so you can make the next request right away. The new conversation appears under “Working”.
 
 | Group | Conversations in it | What you do |
 |---|---|---|

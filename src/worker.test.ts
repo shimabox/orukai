@@ -1,9 +1,44 @@
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import { replaceCommandRunner } from './agents/orca-cli'
 import { AGENTS } from './agents/registry'
 import * as main from './worker'
 
 /** 登録したエージェントの一覧。登録に足しても、ここを直さずに済むよう登録から作る */
 const registeredAgents = AGENTS.map((a) => ({ id: a.id, label: a.label }))
+
+/**
+ * orca コマンドの実行を、本物を起動しない偽物に差し替える。ワーカーは起動時にパネルの key を調べる
+ * （orca plugin list）ので、差し替えないとテストのたびに本物の orca コマンドが動く。
+ * 呼ばれた実行ファイルと引数を cliCalls に残す
+ */
+const cliCalls: { cli: string; args: string[] }[] = []
+replaceCommandRunner(async (cli, args) => {
+  cliCalls.push({ cli, args })
+  throw Object.assign(new Error(`fake orca: ${args.join(' ')}`), { code: 'ENOENT' })
+})
+
+/**
+ * Orca に起動できるエージェントを聞く処理を、本物の orca コマンドを呼ばない偽物に差し替える。
+ * ids は Orca が返す id の一覧（null は「分からない」、Error は失敗）。省くと登録の全部を返す。
+ * 聞かれた回数を asked.count に残す
+ */
+const fakeInstalled = (ids: string[] | null | Error = AGENTS.map((a) => a.id)) => {
+  const asked = { count: 0 }
+  main.replaceInstalledAgents(async () => {
+    asked.count++
+    if (ids instanceof Error) throw ids
+    return ids ? new Set(ids) : null
+  })
+  return asked
+}
+fakeInstalled()
+
+/** 'start.targets' に要る host の答え */
+const startTargetsResults = {
+  'workspace.list': { workspaces: [], truncated: false },
+  'project.list': { projects: [], truncated: false },
+  'workspace.readContext': null
+}
 
 const ws = (id: string, name: string, terminalCount = 1) => ({
   id,
@@ -49,6 +84,16 @@ test('ワークスペースをまたいで、対応するエージェントの�
   assert.equal(failedWorkspaces, 1)
   // ターミナルのない w3 には聞かない
   assert.ok(!host.calls.some((c) => c.method === 'agents.list' && (c.params as { workspaceId: string }).workspaceId === 'w3'))
+  await worker.deactivate()
+})
+
+test('ワーカーの起動時に調べるパネルの key は、差し替えた orca コマンドに聞く', async () => {
+  const worker = await mountWorker(main, { host: mockHost({ results: startTargetsResults }) })
+  // key の調べは裏で進むので、依頼を 1 つ済ませてから見る
+  await worker.request('start.targets')
+  // 本物の orca コマンドでなく偽物に向いている。呼ぶ回数は ORCA_CLI_COMMAND で変わる（アプリに入っているものを
+  // 直に指していればやり直さない）ので数えず、受け取ったことだけを見る。やり直しの回数は src/logic.test.ts で確かめる
+  assert.ok(cliCalls.some((c) => c.args.join(' ') === 'plugin list --json'))
   await worker.deactivate()
 })
 
@@ -140,4 +185,117 @@ test('選べる場所とエージェントを返し、フォーカス中のワ�
   assert.equal(t.focusedWorkspaceId, 'w2')
   assert.deepEqual(t.agents, registeredAgents)
   await worker.deactivate()
+})
+
+test('「新しく頼む」には、Orca が起動できると検出したエージェントだけを出す', async () => {
+  const asked = fakeInstalled(['codex'])
+  const worker = await mountWorker(main, { host: mockHost({ results: startTargetsResults }) })
+  const t = await worker.request('start.targets')
+  assert.deepEqual(t.agents, [{ id: 'codex', label: 'Codex' }])
+  assert.equal(asked.count, 1)
+  await worker.deactivate()
+  fakeInstalled()
+})
+
+test('「新しく頼む」のエージェントは、Orca の一覧の順でなく登録の順に並べる', async () => {
+  fakeInstalled([...AGENTS.map((a) => a.id)].reverse())
+  const worker = await mountWorker(main, { host: mockHost({ results: startTargetsResults }) })
+  assert.deepEqual((await worker.request('start.targets')).agents, registeredAgents)
+  await worker.deactivate()
+  fakeInstalled()
+})
+
+test('「新しく頼む」で、Orca に確かめられなければ、全部を出す', async () => {
+  for (const ids of [null, new Error('orca not found')]) {
+    fakeInstalled(ids)
+    const worker = await mountWorker(main, { host: mockHost({ results: startTargetsResults }) })
+    assert.deepEqual((await worker.request('start.targets')).agents, registeredAgents, String(ids))
+    await worker.deactivate()
+  }
+  fakeInstalled()
+})
+
+test('「新しく頼む」で、登録のどのエージェントも Orca の一覧になければ、全部を出す', async () => {
+  for (const ids of [[], ['gemini']]) {
+    fakeInstalled(ids)
+    const worker = await mountWorker(main, { host: mockHost({ results: startTargetsResults }) })
+    assert.deepEqual((await worker.request('start.targets')).agents, registeredAgents, ids.join(','))
+    await worker.deactivate()
+  }
+  fakeInstalled()
+})
+
+/** 'start.targets' に要る host の答えを、起動先のワークスペースとプロジェクトを決めて作る */
+const targetsWith = (workspaces: unknown[], projects: unknown[]) => ({
+  'workspace.list': { workspaces, truncated: false },
+  'project.list': { projects, truncated: false },
+  'workspace.readContext': null
+})
+const project = (id: string, hostId: string | null, extra: Record<string, unknown> = {}) => ({
+  id,
+  name: id,
+  kind: 'git',
+  hostId,
+  path: `/r/${id}`,
+  ...extra
+})
+
+test('「新しく頼む」で、SSH 先のワークスペースがあれば、Orca に聞かずに全部を出す', async () => {
+  const asked = fakeInstalled(['claude'])
+  const workspaces = [ws('w1', 'A'), { ...ws('w2', 'B'), hostId: 'ssh:dev-box' }]
+  const worker = await mountWorker(main, { host: mockHost({ results: targetsWith(workspaces, [project('p1', 'local')]) }) })
+  assert.deepEqual((await worker.request('start.targets')).agents, registeredAgents)
+  assert.equal(asked.count, 0)
+  await worker.deactivate()
+  fakeInstalled()
+})
+
+test('「新しく頼む」で、この Mac の外のプロジェクトだけがあっても、Orca に聞かずに全部を出す', async () => {
+  for (const hostId of ['ssh:dev-box', 'runtime:r1']) {
+    const asked = fakeInstalled(['claude'])
+    const worker = await mountWorker(main, { host: mockHost({ results: targetsWith([], [project('p1', hostId)]) }) })
+    assert.deepEqual((await worker.request('start.targets')).agents, registeredAgents, hostId)
+    assert.equal(asked.count, 0, hostId)
+    await worker.deactivate()
+  }
+  fakeInstalled()
+})
+
+test('「新しく頼む」で、起動先が全部この Mac のものなら、Orca の一覧にないエージェントを外す', async () => {
+  const asked = fakeInstalled(['claude'])
+  // hostId を記録していないワークスペース（null）も、この Mac のものとみなす
+  const workspaces = [ws('w1', 'A'), { ...ws('w2', 'B'), hostId: null }]
+  // 選択肢に出さないプロジェクト（フォルダ、隠したもの）は、外のものでも起動先に数えない
+  const projects = [
+    project('p1', 'local'),
+    project('p2', 'ssh:dev-box', { kind: 'folder' }),
+    project('p3', 'ssh:dev-box', { hidden: true })
+  ]
+  const worker = await mountWorker(main, { host: mockHost({ results: targetsWith(workspaces, projects) }) })
+  const t = await worker.request('start.targets')
+  assert.deepEqual(t.agents, [{ id: 'claude', label: 'Claude' }])
+  assert.equal(asked.count, 1)
+  assert.deepEqual(t.projects, [{ id: 'p1', label: 'p1', hostId: 'local' }])
+  await worker.deactivate()
+  fakeInstalled()
+})
+
+test('一覧の agents は、Orca の一覧にないエージェントも含めて登録の全部を返し、Orca には聞かない', async () => {
+  const asked = fakeInstalled(['claude'])
+  const host = mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  const worker = await mountWorker(main, { host })
+  assert.deepEqual((await worker.request('tasks.list')).agents, registeredAgents)
+  await worker.deactivate()
+  assert.equal(asked.count, 0)
+  fakeInstalled()
+})
+
+test('Orca の一覧にないエージェントを指定されても、起動を試みる', async () => {
+  fakeInstalled(['claude'])
+  const host = mockHost({ results: { 'agent.launch': { terminalId: 'tnew' } } })
+  const worker = await mountWorker(main, { host })
+  await worker.request('start.run', { mode: 'workspace', agent: 'codex', workspaceId: 'w1', prompt: '直して' })
+  assert.deepEqual(host.calls.find((c) => c.method === 'agent.launch')?.params, { workspaceId: 'w1', agent: 'codex', prompt: '直して' })
+  await worker.deactivate()
+  fakeInstalled()
 })

@@ -55,6 +55,7 @@ npx -p typescript tsc -p . # 型の確認
 | `src/agents/codex.ts` | Codexのアダプタ。会話のidから会話記録を探し、最後の返答とターンが終わったかを読む |
 | `src/agents/availability.ts` | Orcaに起動できるエージェントの一覧（`orca agent installed`）を聞き、「新しく頼む」欄で選べるエージェントを決める |
 | `src/agents/orca-cli.ts` | ワーカーから`orca`コマンドを呼ぶ。PATHの`orca`がだめなら、macOSのアプリに入っているものを試す（呼ぶ側が、どんな失敗でも試すか、見つからないときだけ残りの時間で試すかと、時間切れのときに子プロセスへ送るシグナルを選ぶ） |
+| `src/agents/latest-only.ts` | 重ねて出した要求のうち、いちばん新しいものの応答だけを使うための包み。「新しく頼む」欄の選べる場所の取り直しに使う |
 | `src/agents/tail.ts` | 会話記録の末尾だけを読む。どのアダプタからも使う |
 | `src/question.ts` | 最後の返答が質問で終わっているかを見る |
 | `src/panel.tsx` | 一覧の表示と取り直し |

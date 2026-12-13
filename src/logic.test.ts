@@ -22,6 +22,7 @@ import {
   selectableAgents,
   type InstalledAgentsDeps
 } from './agents/availability'
+import { latestOnly } from './agents/latest-only'
 import { createOrcaCli, FALLBACK_CLI, replaceCommandRunner, type KillSignal, type OrcaCliDeps } from './agents/orca-cli'
 
 const lastAssistantText = (jsonl: string) => readState(jsonl).lastReply
@@ -910,3 +911,32 @@ function deferred<T>() {
   })
   return { promise, resolve, reject }
 }
+
+test('重ねて出した要求は、いちばん新しく出したものの応答だけをいちばん新しいとする', async () => {
+  const pending = [deferred<string>(), deferred<string>(), deferred<string>()]
+  let calls = 0
+  const request = latestOnly(() => pending[calls++].promise)
+  const first = request()
+  const second = request()
+  // 新しいほうが先に届き、古いほうがあとから届いても、古いほうはいちばん新しいとしない
+  pending[1].resolve('new')
+  pending[0].resolve('old')
+  assert.deepEqual(await second, { latest: true, value: 'new' })
+  assert.deepEqual(await first, { latest: false, value: 'old' })
+  // 届いたあとに出した要求は、また番号を進める
+  const third = request()
+  pending[2].resolve('next')
+  assert.deepEqual(await third, { latest: true, value: 'next' })
+  assert.equal(calls, 3)
+})
+
+test('重ねずに出した要求の応答は、いちばん新しいとする。失敗はそのまま返す', async () => {
+  const request = latestOnly(async () => 'only')
+  assert.deepEqual(await request(), { latest: true, value: 'only' })
+  assert.deepEqual(await request(), { latest: true, value: 'only' })
+  const failing = latestOnly(async () => Promise.reject(new Error('boom')))
+  await failing().then(
+    () => assert.ok(false, 'reject するはず'),
+    (error: unknown) => assert.equal((error as Error).message, 'boom')
+  )
+})

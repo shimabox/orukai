@@ -1,8 +1,8 @@
 {
   "manifestVersion": 2,
-  "id": "orca-ha-orca",
-  "name": "Orca ha Orca",
-  "version": "0.6.0",
+  "id": "orukai",
+  "name": "orukai",
+  "version": "0.6.1",
   "description": "Never miss an agent session waiting for your reply. Lists agent sessions across all workspaces, jumps to the tab on click, and starts new requests.",
   "engines": {
     "orca": ">=1.4.300"
@@ -14,7 +14,7 @@
     "panels": [
       {
         "id": "sessions",
-        "title": "Orca ha Orca",
+        "title": "orukai",
         "icon": "agent",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -23,7 +23,7 @@
     "commands": [
       {
         "id": "panel.open",
-        "title": "Orca ha Orca: Open panel"
+        "title": "orukai: Open panel"
       }
     ],
     "statusBarItems": [

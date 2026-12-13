@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process'
 
 /** orca-plugin.json の id。plugin-key は「<publisher>.<id>」 */
-const PLUGIN_ID = 'orca-ha-orca'
+const PLUGIN_ID = 'orukai'
 /** orca-plugin.json のパネルの id */
 const PANEL_ID = 'sessions'
 /** PATH に orca がないときに試す場所（macOS のアプリに入っているもの） */

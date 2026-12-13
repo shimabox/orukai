@@ -110,14 +110,14 @@ test('開くパネルのプラグインの key を、動いているものから
   assert.equal(
     findPluginKey(list([
       { pluginKey: 'acme.other', status: 'running' },
-      { pluginKey: 'someone.orca-ha-orca', status: 'disabled' },
-      { pluginKey: 'local.orca-ha-orca', status: 'running' },
+      { pluginKey: 'someone.orukai', status: 'disabled' },
+      { pluginKey: 'local.orukai', status: 'running' },
       // id が違うものは、名前が似ていても選ばない
-      { pluginKey: 'local.ha-orca', status: 'running' }
+      { pluginKey: 'local.not-orukai', status: 'running' }
     ])),
-    'local.orca-ha-orca'
+    'local.orukai'
   )
-  assert.equal(findPluginKey(list([{ pluginKey: 'x.orca-ha-orca', status: 'idle' }])), 'x.orca-ha-orca')
+  assert.equal(findPluginKey(list([{ pluginKey: 'x.orukai', status: 'idle' }])), 'x.orukai')
   assert.equal(findPluginKey(list([{ pluginKey: 'acme.other', status: 'running' }])), null)
 })
 

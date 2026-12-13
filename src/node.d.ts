@@ -12,9 +12,21 @@ declare module 'node:fs/promises' {
     read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
     close(): Promise<void>
   }>
+  // src/logic.test.ts が一時フォルダに会話記録を置くのに使う
+  export function mkdtemp(prefix: string): Promise<string>
+  export function mkdir(path: string, options: { recursive: true }): Promise<unknown>
+  export function writeFile(path: string, data: string): Promise<void>
+  export function rm(path: string, options: { recursive: true; force: true }): Promise<void>
+  // src/logic.test.ts がフォルダの列挙を数えるために差し替える
+  const fsPromises: { readdir: typeof readdir }
+  export default fsPromises
+}
+declare module 'node:module' {
+  export function syncBuiltinESMExports(): void
 }
 declare module 'node:os' {
   export function homedir(): string
+  export function tmpdir(): string
 }
 declare module 'node:path' {
   export function join(...parts: string[]): string

@@ -5,7 +5,12 @@ import { findQuestion } from './question'
 import { dictionaryKeys, messages, resolveLocale } from './i18n'
 import { findPluginKey } from './open-panel'
 import { needsReplyTasks, statusBarFor } from './status'
+import fsPromises, { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { encodeProjectDir, readState } from './agents/claude'
+import { codex, codexSessionsRoot, findRollout, NOT_FOUND_TTL_MS, readCodexState } from './agents/codex'
 import { AGENTS, findAgent } from './agents/registry'
 
 const lastAssistantText = (jsonl: string) => readState(jsonl).lastReply
@@ -193,4 +198,337 @@ test('Orca が呼ぶ名前からエージェントのアダプタを引く', () 
   assert.equal(findAgent('other', agents)?.label, 'Other')
   // id は重ならない
   assert.equal(new Set(AGENTS.map((a) => a.id)).size, AGENTS.length)
+})
+
+test('Claude と Codex をこの順に登録し、Codex のアダプタを引ける', () => {
+  assert.deepEqual(AGENTS.map((a) => a.id), ['claude', 'codex'])
+  assert.equal(findAgent('codex'), codex)
+  assert.equal(findAgent('codex')?.label, 'Codex')
+})
+
+// Codex の会話記録の行
+const cx = (type: string, payload: object, timestamp = '2026-12-13T01:00:00.000Z') => JSON.stringify({ timestamp, type, payload })
+const cxStarted = cx('event_msg', { type: 'task_started', turn_id: 't' })
+const cxComplete = (last_agent_message?: string | null, timestamp?: string) =>
+  cx('event_msg', { type: 'task_complete', turn_id: 't', last_agent_message, completed_at: 1, duration_ms: 1 }, timestamp)
+const cxMessage = (role: string, text: string, kind = role === 'assistant' ? 'output_text' : 'input_text') =>
+  cx('response_item', { type: 'message', role, content: [{ type: kind, text }], ...(role === 'assistant' ? { phase: 'final_answer' } : {}) })
+const cxLines = (...lines: string[]) => [...lines, ''].join('\n')
+
+test('Codex の会話記録で、task_complete で終わったターンの返答と時刻を読む', () => {
+  // (a)
+  const jsonl = cxLines(
+    cxStarted,
+    cxMessage('user', 'README を直して'),
+    cxMessage('assistant', '途中の報告'),
+    cx('event_msg', { type: 'token_count', info: null }),
+    cxComplete('直しました。push しますか？', '2026-12-13T02:03:04.567Z')
+  )
+  assert.deepEqual(readCodexState(jsonl), {
+    lastReply: '直しました。push しますか？',
+    turnEnded: true,
+    turnEndedAt: Date.parse('2026-12-13T02:03:04.567Z')
+  })
+  // 時刻が読めなければ null
+  assert.equal(readCodexState(cxLines(cxStarted, cxComplete('了解です。', 'not a date'))).turnEndedAt, null)
+})
+
+test('Codex の会話記録で、次のターンが始まっていれば終わっていないとし、前のターンの質問を拾わない', () => {
+  // (b) task_complete のあとに task_started
+  assert.deepEqual(readCodexState(cxLines(cxMessage('assistant', 'push しますか？'), cxComplete('push しますか？'), cxStarted)), {
+    lastReply: null,
+    turnEnded: false,
+    turnEndedAt: null
+  })
+  // (b) task_complete のあとに利用者の発言だけがある（利用者はもう答えた）
+  assert.deepEqual(readCodexState(cxLines(cxStarted, cxMessage('assistant', 'push しますか？'), cxComplete('push しますか？'), cxMessage('user', 'はい'))), {
+    lastReply: null,
+    turnEnded: false,
+    turnEndedAt: null
+  })
+  // (i) 前のターンが終わり、次のターンが始まっただけ
+  assert.deepEqual(readCodexState(cxLines(cxStarted, cxMessage('user', 'x'), cxComplete('終わりました。'), cxStarted)), {
+    lastReply: null,
+    turnEnded: false,
+    turnEndedAt: null
+  })
+  // (h) 前のターンの質問のあと、返答のないターンが終わった
+  const ended = readCodexState(
+    cxLines(cxMessage('assistant', 'push しますか？'), cxComplete('push しますか？'), cxStarted, cxComplete('', '2026-12-13T05:00:00.000Z'))
+  )
+  assert.deepEqual(ended, { lastReply: null, turnEnded: true, turnEndedAt: Date.parse('2026-12-13T05:00:00.000Z') })
+})
+
+test('Codex の会話記録で、task_complete がなければ終わっていないとし、assistant の発言を返答にする', () => {
+  // (c)
+  assert.deepEqual(readCodexState(cxLines(cxStarted, cxMessage('user', '調べて'), cxMessage('assistant', '調べます。'))), {
+    lastReply: '調べます。',
+    turnEnded: false,
+    turnEndedAt: null
+  })
+  // ターンの始まりも利用者の発言もなければ、読めた範囲の全部から取る
+  assert.deepEqual(readCodexState(cxLines(cxMessage('assistant', '前の返答'), cxMessage('assistant', '最後の返答'))), {
+    lastReply: '最後の返答',
+    turnEnded: false,
+    turnEndedAt: null
+  })
+})
+
+test('Codex の task_complete に返答の文がなければ、同じターンの assistant の発言を使う', () => {
+  // (d) 空、欠けている、null
+  for (const message of ['', '   ', undefined, null]) {
+    const state = readCodexState(
+      cxLines(
+        cxStarted,
+        cxMessage('user', '直して'),
+        cx('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: ' 直しました。' }, { type: 'output_text', text: 'push しますか？ ' }] }),
+        // 文のない発言は飛ばす
+        cxMessage('assistant', '   '),
+        cxComplete(message)
+      )
+    )
+    assert.equal(state.lastReply, '直しました。\npush しますか？', String(message))
+    assert.equal(state.turnEnded, true)
+  }
+})
+
+test('Codex の developer の発言は数えない', () => {
+  // (e) 利用者の発言としても、返答としても扱わない
+  assert.deepEqual(readCodexState(cxLines(cxStarted, cxMessage('assistant', '終わりました。'), cxComplete('終わりました。'), cxMessage('developer', '指示'))), {
+    lastReply: '終わりました。',
+    turnEnded: true,
+    turnEndedAt: Date.parse('2026-12-13T01:00:00.000Z')
+  })
+  assert.equal(readCodexState(cxLines(cxStarted, cxMessage('developer', '指示', 'output_text'))).lastReply, null)
+})
+
+test('Codex の会話記録の読めない行は読み飛ばす', () => {
+  // (f)
+  // 切れた先頭の行より後ろに task_started も利用者の発言もないので、先頭の行まで読む
+  const jsonl = cxLines(
+    '_message","role":"user"}}', // 末尾から読んだときに切れる先頭の行
+    'not json',
+    JSON.stringify({ timestamp: 'x', type: 'event_msg' }), // payload がない
+    JSON.stringify({ type: 'event_msg', payload: 'task_complete' }), // payload の型が違う
+    JSON.stringify(null),
+    JSON.stringify([1, 2]),
+    cx('response_item', { type: 'message', role: 'assistant', content: 'not array' }),
+    cx('response_item', { type: 'message', role: 'assistant', content: [null, { type: 'output_text', text: 1 }] }),
+    cx('world_state', { anything: true }),
+    cx('turn_context', { cwd: '/x' }),
+    cxMessage('assistant', '読めた返答です。'),
+    cx('event_msg', { type: 'item_completed' }),
+    cx('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text' }] }),
+    // 返答の文がないので、ここで止まらずに先頭の行まで読む
+    cxComplete('', '2026-12-13T03:00:00.000Z')
+  )
+  // 例外を投げずに、読める行から結果を作る
+  assert.deepEqual(readCodexState(jsonl), {
+    lastReply: '読めた返答です。',
+    turnEnded: true,
+    turnEndedAt: Date.parse('2026-12-13T03:00:00.000Z')
+  })
+  // (g)
+  assert.deepEqual(readCodexState(''), { lastReply: null, turnEnded: false, turnEndedAt: null })
+})
+
+test('Codex の会話記録の根のフォルダは、CODEX_HOME があればその下にする', () => {
+  // (b)
+  assert.equal(codexSessionsRoot({ CODEX_HOME: '/c/home' }, '/h'), join('/c/home', 'sessions'))
+  assert.equal(codexSessionsRoot({}, '/h'), join('/h', '.codex', 'sessions'))
+})
+
+const ID = '019b1a2b-3c4d-7e8f-9a0b-1c2d3e4f5a6b'
+
+/** 一時フォルダに Codex の sessions を作って fn に渡し、終わったら消す */
+async function withSessions(files: Record<string, string>, fn: (root: string) => Promise<void>): Promise<void> {
+  const home = await mkdtemp(join(tmpdir(), 'orukai-codex-'))
+  try {
+    const root = join(home, 'sessions')
+    for (const [path, body] of Object.entries(files)) {
+      const parts = path.split('/')
+      await mkdir(join(root, ...parts.slice(0, -1)), { recursive: true })
+      await writeFile(join(root, ...parts), body)
+    }
+    await fn(root)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+}
+
+test('Codex の会話記録を、会話の id で日付のフォルダの下から探す', async () => {
+  await withSessions(
+    {
+      '2026/12/13/rollout-2026-12-13T10-00-00-aaaaaaaa-0000-0000-0000-000000000000.jsonl': '',
+      [`2026/11/30/rollout-2026-11-30T09-08-07-${ID}.jsonl`]: '',
+      '2026/11/30/notes.txt': '',
+      '2025/01/01/rollout-2025-01-01T00-00-00-bbbbbbbb-0000-0000-0000-000000000000.jsonl': ''
+    },
+    async (root) => {
+      // (a) 大文字と小文字は区別しない
+      const expected = join(root, '2026', '11', '30', `rollout-2026-11-30T09-08-07-${ID}.jsonl`)
+      assert.equal(await findRollout(ID, root), expected)
+      assert.equal(await findRollout(ID.toUpperCase(), root), expected)
+      // (c)
+      assert.equal(await findRollout('cccccccc-0000-0000-0000-000000000000', root), null)
+    }
+  )
+})
+
+test('Codex の圧縮した会話記録と、末尾だけが同じ別の会話の記録は選ばない', async () => {
+  const other = `ffffffff-ffff-ffff-ffff-${ID.slice(-12)}`
+  await withSessions(
+    {
+      [`2026/12/01/rollout-2026-12-01T00-00-00-${ID}.jsonl.zst`]: '',
+      [`2026/12/02/rollout-2026-12-02T00-00-00-${other}.jsonl`]: '',
+      [`2026/12/03/rollout-2026-12-03T00-00-00-x${ID}.jsonl`]: ''
+    },
+    async (root) => {
+      // (d) .jsonl.zst しかない
+      assert.equal(await findRollout(ID, root), null)
+      // (f) 末尾の区画だけが同じ別の UUID
+      assert.equal(await findRollout(`00000000-0000-0000-0000-${ID.slice(-12)}`, root), null)
+    }
+  )
+})
+
+test('Codex の会話記録は、rollout- のあとが開始時刻の形の名前だけを選ぶ', async () => {
+  const id = '12345678-0000-0000-0000-000000000000'
+  const right = `2026/12/10/rollout-2026-12-10T08-09-10-${id}.jsonl`
+  await withSessions(
+    {
+      [right]: '',
+      // 正しい名前の記録より新しい日付のフォルダにある
+      [`2026/12/12/rollout-backup-${id}.jsonl`]: '',
+      [`2026/12/13/rollout-2026-12-13-${id}.jsonl`]: '',
+      [`2026/12/13/rollout-2026-12-13T1-02-03-${id}.jsonl`]: ''
+    },
+    async (root) => {
+      assert.equal(await findRollout(id, root), join(root, ...right.split('/')))
+    }
+  )
+  const only = '23456789-0000-0000-0000-000000000000'
+  await withSessions(
+    {
+      [`2026/12/12/rollout-backup-${only}.jsonl`]: '',
+      [`2026/12/13/rollout-x2026-12-13T10-00-00-${only}.jsonl`]: ''
+    },
+    async (root) => {
+      assert.equal(await findRollout(only, root), null)
+    }
+  )
+})
+
+test('Codex の会話の id が UUID の形でなければ、探さずに null を返す', async () => {
+  // (e)
+  await withSessions({ [`2026/12/13/rollout-2026-12-13T00-00-00-${ID}.jsonl`]: '' }, async (root) => {
+    for (const id of ['', ID.slice(-12), `../${ID}`, `2026/12/13/${ID}`, `${ID}/..`, `${ID}.jsonl`, ` ${ID}`]) {
+      assert.equal(await findRollout(id, root), null, id)
+    }
+  })
+})
+
+/** fn を流すあいだ node:fs/promises の readdir を数える関数に差し替え、呼ばれた回数を返す */
+async function countReaddir(fn: () => Promise<void>): Promise<number> {
+  const original = fsPromises.readdir
+  let calls = 0
+  fsPromises.readdir = (path) => {
+    calls++
+    return original(path)
+  }
+  syncBuiltinESMExports()
+  try {
+    await fn()
+  } finally {
+    fsPromises.readdir = original
+    syncBuiltinESMExports()
+  }
+  return calls
+}
+
+test('Codex の会話の id が UUID の形でなければ、フォルダを列挙しない', async () => {
+  await withSessions({ [`2026/12/13/rollout-2026-12-13T00-00-00-${ID}.jsonl`]: '' }, async (root) => {
+    for (const id of ['', ID.slice(-12), `../${ID}`, `2026/12/13/${ID}`, `${ID}/..`, `${ID}.jsonl`, ` ${ID}`]) {
+      assert.equal(await countReaddir(async () => void (await findRollout(id, root))), 0, id)
+    }
+    // 同じ数え方で、UUID の形の id ではフォルダを列挙することを確かめる（ほかのテストと重ならない id を使い、覚えた結果に当てない）
+    const uuid = '4567890a-0000-0000-0000-000000000000'
+    assert.ok((await countReaddir(async () => void (await findRollout(uuid, root)))) > 0)
+  })
+})
+
+test('Codex の見つからなかった id は、しばらく探し直さない。見つけた場所は覚えておく', async () => {
+  await withSessions({}, async (root) => {
+    const id = 'dddddddd-0000-0000-0000-000000000000'
+    const now = 1_000_000
+    assert.equal(await findRollout(id, root, now), null)
+    const file = join(root, '2026', '12', '13', `rollout-2026-12-13T00-00-00-${id}.jsonl`)
+    await mkdir(join(root, '2026', '12', '13'), { recursive: true })
+    await writeFile(file, '')
+    assert.equal(await findRollout(id, root, now + NOT_FOUND_TTL_MS - 1), null)
+    assert.equal(await findRollout(id, root, now + NOT_FOUND_TTL_MS), file)
+    // 見つけたあとは、ファイルがある限りそれを使う
+    assert.equal(await findRollout(id, root, now), file)
+  })
+})
+
+test('Codex のアダプタは CODEX_HOME の下の会話記録を読み、見つからなければ null を返す', async () => {
+  const saved = process.env.CODEX_HOME
+  await withSessions(
+    {
+      [`2026/12/13/rollout-2026-12-13T00-00-00-${ID}.jsonl`]: cxLines(cxStarted, cxMessage('user', '直して'), cxComplete('直しました。push しますか？', '2026-12-13T02:00:00.000Z'))
+    },
+    async (root) => {
+      process.env.CODEX_HOME = join(root, '..')
+      try {
+        assert.deepEqual(await codex.readTranscript?.(ID, '/unused'), {
+          lastReply: '直しました。push しますか？',
+          turnEnded: true,
+          turnEndedAt: Date.parse('2026-12-13T02:00:00.000Z')
+        })
+        assert.equal(await codex.readTranscript?.('eeeeeeee-0000-0000-0000-000000000000', '/unused'), null)
+      } finally {
+        if (saved === undefined) delete process.env.CODEX_HOME
+        else process.env.CODEX_HOME = saved
+      }
+    }
+  )
+})
+
+test('Codex のアダプタは、判定に使う行が 1 つもない記録では null を返す', async () => {
+  const saved = process.env.CODEX_HOME
+  const unknown = '34567890-0000-0000-0000-000000000000'
+  const assistantOnly = '45678901-0000-0000-0000-000000000000'
+  const empty = '56789012-0000-0000-0000-000000000000'
+  await withSessions(
+    {
+      [`2026/12/13/rollout-2026-12-13T00-00-00-${unknown}.jsonl`]: cxLines(
+        cx('session_meta', { id: unknown }),
+        cx('turn_context', { cwd: '/x' }),
+        cx('event_msg', { type: 'token_count', info: null }),
+        cxMessage('developer', '指示'),
+        'not json'
+      ),
+      [`2026/12/13/rollout-2026-12-13T00-00-01-${assistantOnly}.jsonl`]: cxLines(cx('session_meta', { id: assistantOnly }), cxMessage('assistant', '途中の報告')),
+      [`2026/12/13/rollout-2026-12-13T00-00-02-${empty}.jsonl`]: ''
+    },
+    async (root) => {
+      process.env.CODEX_HOME = join(root, '..')
+      try {
+        assert.equal(await codex.readTranscript?.(unknown, '/unused'), null)
+        assert.equal(await codex.readTranscript?.(empty, '/unused'), null)
+        // 判定に使う行があれば、今までどおりの値
+        assert.deepEqual(await codex.readTranscript?.(assistantOnly, '/unused'), {
+          lastReply: '途中の報告',
+          turnEnded: false,
+          turnEndedAt: null
+        })
+      } finally {
+        if (saved === undefined) delete process.env.CODEX_HOME
+        else process.env.CODEX_HOME = saved
+      }
+    }
+  )
+  // 純粋な関数の戻り値は変えない
+  assert.deepEqual(readCodexState(cxLines(cx('turn_context', { cwd: '/x' }))), { lastReply: null, turnEnded: false, turnEndedAt: null })
 })

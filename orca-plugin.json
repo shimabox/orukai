@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "orukai",
   "name": "orukai",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Never miss an agent session waiting for your reply. Lists agent sessions across all workspaces, jumps to the tab on click, and starts new requests.",
   "engines": {
     "orca": ">=1.4.300"
@@ -13,7 +13,7 @@
   "contributes": {
     "panels": [
       {
-        "id": "sessions",
+        "id": "orukai",
         "title": "orukai",
         "icon": "agent",
         "entry": "src/panel.tsx",

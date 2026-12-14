@@ -70,6 +70,16 @@ The plugin asks for these five permissions.
 | Start agents (`agent:launch`) | Starting an agent from “New request” |
 | Create workspaces, that is, new branches and worktrees (`workspace:create`) | Choosing a new worktree in “New request” |
 
+The first permission (`trusted-worker`) is shown as “Full access” in [Orca's plugin directory](https://orca.dev/plugins/shimabox/orukai). With it, the plugin's code can do anything your user account can do on this Mac. It is not limited to actions inside Orca. orukai needs this permission to read transcripts. Orca's plugin API does not provide the content of a conversation, so the only way to tell whether a reply ends with a question is for the plugin to read the transcript files.
+
+The plugin's code does only the following.
+
+- Files: it reads the transcripts listed in the table under [How it tells conversations apart](#how-it-tells-conversations-apart), and writes nothing.
+- Commands: it runs only `orca`, to check which agents can be started and to open the panel.
+- Network: it makes no network requests, and it has no npm dependencies.
+
+All of the code is in `src/` and runs as it is, with no build step.
+
 ## Update
 
 ```sh

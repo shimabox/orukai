@@ -242,12 +242,18 @@ export function StartForm({ onStarted }: { onStarted: () => void }) {
             key={`prompt-${read(promptGeneration)}`}
             defaultValue={read(prompt)}
             onChange={editPrompt}
+            // Cmd+Enter（Mac 以外は Ctrl+Enter）。欄の今の値で、ボタンを押したときと同じように頼む
+            onSubmit={(v) => {
+              if (v !== read(prompt)) editPrompt(v)
+              void submit(onStarted)
+            }}
           />
           <Row gap="sm" align="center">
             <Button
               icon="play"
               tone="accent"
               size="sm"
+              tooltip={m().startShortcut}
               disabled={busy || !agent || read(prompt).trim() === ''}
               onPress={() => submit(onStarted)}
             >

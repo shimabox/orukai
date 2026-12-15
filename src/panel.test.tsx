@@ -224,6 +224,34 @@ test('入力欄に値を渡し直さず、下書きは残し、頼んだら空�
   }
 })
 
+test('頼むことの欄で Cmd+Enter を押すと、ボタンと同じように頼む。空のときは頼まない', async () => {
+  const started: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'tasks.list': () => ({ tasks: [], agents: [CLAUDE], failedWorkspaces: 0 }),
+      'start.targets': () => ({ agents: [CLAUDE], workspaces: [{ id: 'w1', label: 'my-app / A' }], projects: [], focusedWorkspaceId: 'w1' }),
+      'start.run': (input) => {
+        started.push(input)
+        return { workspaceId: 'w1', terminalId: 't1' }
+      }
+    }
+  })
+  const view = await mount(panel, { host, locale: 'ja' })
+  try {
+    await view.submit({ label: '頼むこと' })
+    assert.deepEqual(started, [])
+
+    await view.type({ label: '頼むこと' }, 'PR をレビュー')
+    await view.submit({ label: '頼むこと' })
+    assert.deepEqual(started, [{ mode: 'workspace', agent: 'claude', workspaceId: 'w1', prompt: 'PR をレビュー' }])
+    assert.equal(view.persisted.plugin.startPrompt, '')
+    assert.ok(has(view, '頼みました'))
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
 /** 'start.run' の答えを、resolve を呼ぶまで遅らせる。called は 'start.run' が呼ばれたら解ける */
 function deferredRun() {
   let resolve: () => void = () => {}

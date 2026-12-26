@@ -9,13 +9,44 @@ const registeredAgents = AGENTS.map((a) => ({ id: a.id, label: a.label }))
 /**
  * orca コマンドの実行を、本物を起動しない偽物に差し替える。ワーカーは起動時にパネルの key を調べる
  * （orca plugin list）ので、差し替えないとテストのたびに本物の orca コマンドが動く。
- * 呼ばれた実行ファイルと引数を cliCalls に残す
+ * 呼ばれた実行ファイルと引数を cliCalls に残す。答えはテストごとに cliAnswer を差し替えて決める（初めは「見つからない」）
  */
 const cliCalls: { cli: string; args: string[] }[] = []
+const cliNotFound = (args: string[]): string => {
+  throw Object.assign(new Error(`fake orca: ${args.join(' ')}`), { code: 'ENOENT' })
+}
+let cliAnswer: (args: string[]) => string = cliNotFound
 replaceCommandRunner(async (cli, args) => {
   cliCalls.push({ cli, args })
-  throw Object.assign(new Error(`fake orca: ${args.join(' ')}`), { code: 'ENOENT' })
+  return cliAnswer(args)
 })
+
+/** orca terminal list の答え。t1 は 1 ペインのタブ、t2 と t3 は 1 つのタブを分割したもの */
+const TERMINALS = JSON.stringify({
+  ok: true,
+  result: {
+    terminals: [
+      { handle: 't1', tabId: 'tab1' },
+      { handle: 't2', tabId: 'tab2' },
+      { handle: 't3', tabId: 'tab2' }
+    ]
+  }
+})
+
+/** orca terminal … への答えだけを answer にして fn を流し、その間に呼ばれた orca terminal … の引数を返す */
+async function withTerminalAnswer(answer: (args: string[]) => string, fn: () => Promise<void>): Promise<string[][]> {
+  const before = cliCalls.length
+  cliAnswer = (args) => (args[0] === 'terminal' ? answer(args) : cliNotFound(args))
+  try {
+    await fn()
+  } finally {
+    cliAnswer = cliNotFound
+  }
+  return cliCalls.slice(before).filter((c) => c.args[0] === 'terminal').map((c) => c.args)
+}
+
+/** 一覧には TERMINALS を、ほかには成功を返す */
+const terminalOk = (args: string[]): string => (args[1] === 'list' ? TERMINALS : '{"ok":true}')
 
 /**
  * Orca に起動できるエージェントを聞く処理を、本物の orca コマンドを呼ばない偽物に差し替える。
@@ -51,7 +82,7 @@ const ws = (id: string, name: string, terminalCount = 1) => ({
   status: { state: 'active', unread: false, terminalCount, lastActivityAt: 0 }
 })
 
-test('ワークスペースをまたいで、対応するエージェントの会話だけを集める', async () => {
+test('ワークスペースをまたいで、対応するエージェントのセッションだけを集める', async () => {
   const host = mockHost({
     results: {
       'workspace.list': { workspaces: [ws('w1', 'A'), ws('w2', 'B'), ws('w3', 'C', 0), ws('w4', 'D')], truncated: false },
@@ -117,6 +148,113 @@ test('ターミナルに移れたらワークスペースは開かない', async
   const worker = await mountWorker(main, { host })
   assert.deepEqual(await worker.request('tasks.focus', { terminalId: 't1', workspaceId: 'w1' }), { focused: 'terminal' })
   assert.ok(!host.calls.some((c) => c.method === 'workspace.open'))
+  await worker.deactivate()
+})
+
+test('名前を変えられるのは、ターミナルがあり、タスク名の付いていないセッションだけ', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [ws('w1', 'A')], truncated: false },
+      'agents.list': {
+        agents: [
+          { terminalId: 't1', title: 'レビュー', agent: 'claude', state: 'waiting', stateStartedAt: 10 },
+          { terminalId: 't2', title: 'タブ名', agent: 'claude', state: 'waiting', stateStartedAt: 10, task: { title: '頼んだ作業' } },
+          { terminalId: null, title: 'ターミナルなし', agent: 'claude', state: 'waiting', stateStartedAt: 10 }
+        ]
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const { tasks } = await worker.request('tasks.list')
+  assert.deepEqual(
+    tasks.map((t) => [t.title, t.renamable]),
+    [
+      ['レビュー', true],
+      ['頼んだ作業', false],
+      ['ターミナルなし', false]
+    ]
+  )
+  await worker.deactivate()
+})
+
+test('セッション名を変えると、1 ペインのタブではタブ名を、分割したタブではそのセッションの題名だけを変え、付けた名前を返す。空なら null を返す', async () => {
+  const worker = await mountWorker(main, { host: mockHost() })
+  const titles = ['  新しい名前  ', '  ', '--json', '"a" $HOME', 'a\nb', 'x'.repeat(200)]
+  const sent = ['新しい名前', '', '--json', '"a" $HOME', 'a b', 'x'.repeat(200)]
+  const list = ['terminal', 'list', '--json']
+  const renameAll = async (terminalId: string) => {
+    const answers: unknown[] = []
+    const calls = await withTerminalAnswer(terminalOk, async () => {
+      for (const title of titles) answers.push(await worker.request('tasks.rename', { terminalId, title }))
+    })
+    assert.deepEqual(answers, sent.map((title) => ({ title: title || null })), terminalId)
+    return calls
+  }
+  assert.deepEqual(
+    await renameAll('t1'),
+    sent.flatMap((title) => [
+      list,
+      ['terminal', 'rename', '--terminal', 't1', `--title=${title}`, '--json'],
+      ['terminal', 'set-pane-title', '--terminal', 't1', '--title=', '--json']
+    ])
+  )
+  assert.deepEqual(
+    await renameAll('t2'),
+    sent.flatMap((title) => [list, ['terminal', 'set-pane-title', '--terminal', 't2', `--title=${title}`, '--json']])
+  )
+  await worker.deactivate()
+})
+
+/** 失敗の code を返す。失敗しなければ null */
+const codeOf = (promise: Promise<unknown>): Promise<{ code: string | undefined; message: string } | null> =>
+  promise.then(
+    () => null,
+    (e: Error & { code?: string }) => ({ code: e.code, message: e.message })
+  )
+
+test('長すぎる名前と空のターミナルは、orca コマンドを呼ばずに失敗にする', async () => {
+  const worker = await mountWorker(main, { host: mockHost() })
+  const calls = await withTerminalAnswer(terminalOk, async () => {
+    assert.equal((await codeOf(worker.request('tasks.rename', { terminalId: 't1', title: 'x'.repeat(201) })))?.code, 'title_too_long')
+    assert.equal((await codeOf(worker.request('tasks.rename', { terminalId: '', title: 'x' })))?.code, 'no_terminal')
+  })
+  assert.deepEqual(calls, [])
+  await worker.deactivate()
+})
+
+test('orca コマンドのどれかが失敗したら続きを呼ばずに失敗にし、コマンド行と名前は渡さない', async () => {
+  const worker = await mountWorker(main, { host: mockHost() })
+  const commands = ['list', 'rename', 'set-pane-title']
+  for (const [i, failing] of commands.entries()) {
+    const calls = await withTerminalAnswer(
+      (args) => {
+        if (args[1] === failing) throw Object.assign(new Error(`Command failed: orca ${args.join(' ')}`), { code: 1 })
+        return terminalOk(args)
+      },
+      async () => {
+        const failure = await codeOf(worker.request('tasks.rename', { terminalId: 't1', title: '秘密の名前' }))
+        assert.equal(failure?.code, 'rename_failed', failing)
+        assert.ok(!failure?.message.includes('秘密の名前'))
+        assert.ok(!failure?.message.includes('--title'))
+      }
+    )
+    // 見つからない以外の失敗なので、やり直さない
+    assert.deepEqual(calls.map((args) => args[1]), commands.slice(0, i + 1))
+  }
+  await worker.deactivate()
+})
+
+test('ターミナルの一覧が読めないか、一覧にターミナルがなければ、名前を変えずに失敗にする', async () => {
+  const worker = await mountWorker(main, { host: mockHost() })
+  for (const [terminalId, output] of [['t1', 'not json'], ['gone', TERMINALS]]) {
+    const calls = await withTerminalAnswer(
+      (args) => (args[1] === 'list' ? output : terminalOk(args)),
+      async () => {
+        assert.equal((await codeOf(worker.request('tasks.rename', { terminalId, title: 'x' })))?.code, 'rename_failed', terminalId)
+      }
+    )
+    assert.deepEqual(calls, [['terminal', 'list', '--json']])
+  }
   await worker.deactivate()
 })
 

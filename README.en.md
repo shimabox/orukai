@@ -4,11 +4,11 @@
 
 An [Orca](https://github.com/stablyai/orca) plugin that keeps you from missing the agents waiting for your reply.
 
-When you run several coding agents such as Claude in parallel in Orca, orukai makes sure you notice the conversations that are waiting for you. Installing it adds a panel named “orukai” to Orca's right sidebar.
+When you run several coding agents such as Claude in parallel in Orca, orukai makes sure you notice the sessions that are waiting for you. Installing it adds a panel named “orukai” to Orca's right sidebar.
 
 | English | Japanese |
 |---|---|
-| <img src="docs/screenshot.en.png" alt="The orukai panel in English. A “New request” form at the top, and below it the conversations grouped into “Needs reply”, “Working” and “Idle”" width="340"> | <img src="docs/screenshot.png" alt="The orukai panel in Japanese, with the same layout" width="340"> |
+| <img src="docs/screenshot.en.png" alt="The orukai panel in English. A “New request” form at the top, and below it the sessions grouped into “Needs reply”, “Working” and “Idle”" width="340"> | <img src="docs/screenshot.png" alt="The orukai panel in Japanese, with the same layout" width="340"> |
 
 ## Supported agents
 
@@ -29,27 +29,29 @@ When you run an agent in each workspace, these things happen.
 
 - You do not notice an agent that has stopped on a question. It asks “Is it OK to push?” and then waits for hours.
 - To find out which ones have finished, you open the workspaces one by one. Orca keeps showing “working” after the reply is complete if a background command is still running.
-- You search for the tab a conversation was in. The more conversations you have, the longer it takes to find the one you want.
+- You search for the tab a session was in. The more sessions you have, the longer it takes to find the one you want.
 - Every new request means opening a workspace and starting an agent by hand.
 
 ## How orukai helps
 
-The right sidebar lists the conversations with agents from all your workspaces, grouped by what you need to do next. Click a row to jump to that conversation's tab.
+The right sidebar lists the agent sessions from all your workspaces, grouped by what you need to do next. Click a row to jump to that session's tab.
 
-In the “New request” form above the list, pick a place (an existing workspace or a new worktree) and an agent (Claude Code or Codex), write what you want, and orukai starts the agent and sends that first prompt. Pressing Cmd+Enter (Ctrl+Enter off macOS) in the request field does the same as the button. The agents offered are those Orca has detected it can start on this machine (agents turned off in Orca's settings are not offered). If Orca can't be asked, if none are detected, or if there is a place outside this Mac (such as an SSH host), all agents are offered. The screen stays where it is, so you can make the next request right away. The new conversation appears under “Working”.
+In the “New request” form above the list, pick a place (an existing workspace or a new worktree) and an agent (Claude Code or Codex), write what you want, and orukai starts the agent and sends that first prompt. Pressing Cmd+Enter (Ctrl+Enter off macOS) in the request field does the same as the button. The agents offered are those Orca has detected it can start on this machine (agents turned off in Orca's settings are not offered). If Orca can't be asked, if none are detected, or if there is a place outside this Mac (such as an SSH host), all agents are offered. The screen stays where it is, so you can make the next request right away. The new session appears under “Working”.
 
-| Group | Conversations in it | What you do |
+| Group | Sessions in it | What you do |
 |---|---|---|
 | Needs reply | The agent ended its reply with a question or a request, or it is stopped on a confirmation such as a tool permission. The sentence you are being asked is shown | Reply |
 | Working | The agent is still writing its reply | Wait |
 | Idle | The agent finished its reply and is not asking anything (stopped within the last day). Collapsible | Ask for the next thing, or close it |
-| Idle (over 1 day) | Idle conversations that stopped more than a day ago. Collapsed by default | Close it if you no longer need it |
+| Idle (over 1 day) | Idle sessions that stopped more than a day ago. Collapsed by default | Close it if you no longer need it |
 
-When any conversation needs a reply, a bell icon and “Needs reply N” appear at the left end of Orca's status bar, so you notice even with the right sidebar closed. Click it to open this panel. With none, it shows “Needs reply 0” in gray.
+You can rename a session right in the list. Click a row and a pencil appears at its right end. Press the pencil, type a name, and press Enter to save. Both the title in the list and the tab name in Orca change. Only the row you clicked last has the pencil, so no row has one right after you open the panel. In a split tab, only that session's title changes and the tab name stays the same. Save an empty name to clear the name you gave. Sessions without a terminal and those that have a task name can't be renamed, so clicking them shows no pencil.
+
+When any session needs a reply, a bell icon and “Needs reply N” appear at the left end of Orca's status bar, so you notice even with the right sidebar closed. Click it to open this panel. With none, it shows “Needs reply 0” in gray.
 
 The panel is in Japanese when Orca's display language is Japanese, and in English otherwise.
 
-The list is refreshed when an agent's status changes and when a tab is opened or closed. While the panel is visible, it is also refreshed every 30 seconds. Only the conversations in your own Orca are listed. You never see anyone else's.
+The list is refreshed when an agent's status changes and when a tab is opened or closed. While the panel is visible, it is also refreshed every 30 seconds. Only the sessions in your own Orca are listed. You never see anyone else's.
 
 ## Install
 
@@ -64,7 +66,7 @@ The plugin asks for these five permissions.
 
 | Permission | Used for |
 |---|---|
-| Run its own code on this Mac | Collecting conversations and reading transcripts |
+| Run its own code on this Mac | Collecting sessions and reading transcripts |
 | Read workspaces and the status of the agents in them (`workspace:read`, `agent:read`) | Building the list |
 | Open workspaces and focus terminals (`workspace:write`) | Jumping to a tab when you click a row |
 | Start agents (`agent:launch`) | Starting an agent from “New request” |
@@ -74,8 +76,8 @@ The first permission (`trusted-worker`) is shown as “Full access” in [Orca's
 
 The plugin's code does only the following.
 
-- Files: it reads the transcripts listed in the table under [How it tells conversations apart](#how-it-tells-conversations-apart), and writes nothing.
-- Commands: it runs only `orca`, to check which agents can be started and to open the panel.
+- Files: it reads the transcripts listed in the table under [How it tells sessions apart](#how-it-tells-sessions-apart), and writes nothing.
+- Commands: it runs only `orca`, to check which agents can be started, to open the panel, and to rename a session.
 - Network: it makes no network requests, and it has no npm dependencies.
 
 All of the code is in `src/` and runs as it is, with no build step.
@@ -96,7 +98,7 @@ orca plugin uninstall <plugin-key>
 
 To stop it temporarily, use `orca plugin disable <plugin-key>`, and `orca plugin enable <plugin-key>` to bring it back. A copy loaded from a local folder for development (its plugin key starts with `local.`) is removed with `orca plugin dev unload <folder>`.
 
-## How it tells conversations apart
+## How it tells sessions apart
 
 In addition to the status Orca reports, orukai reads the end of each agent's transcript. It only reads local files and sends nothing anywhere.
 
@@ -108,13 +110,13 @@ In addition to the status Orca reports, orukai reads the end of each agent's tra
 It reads two things from the transcript.
 
 - Whether the reply is complete. Orca keeps showing “working” after the reply is complete if a background command is still running.
-- Whether the last reply ends with a question or a request. If its last three lines contain wording such as “?”, “let me know” or “please confirm”, the conversation goes under “Needs reply”. This is judged from wording, so it can be wrong.
+- Whether the last reply ends with a question or a request. If its last three lines contain wording such as “?”, “let me know” or “please confirm”, the session goes under “Needs reply”. This is judged from wording, so it can be wrong.
 
-When a transcript cannot be read (not found, compressed, and so on), the conversation stays in the list and is grouped by the status Orca reports alone. Whether it ends with a question is not checked.
+When a transcript cannot be read (not found, compressed, and so on), the session stays in the list and is grouped by the status Orca reports alone. Whether it ends with a question is not checked.
 
 ## Development
 
-The detailed rules for telling conversations apart, how to work on the plugin, and how to add support for another agent are described in [docs/development.md](docs/development.md) (in Japanese).
+The detailed rules for telling sessions apart, how to work on the plugin, and how to add support for another agent are described in [docs/development.md](docs/development.md) (in Japanese).
 
 ## License
 

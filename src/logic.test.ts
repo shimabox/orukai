@@ -4,6 +4,8 @@ import { test } from 'node:test'
 import { findQuestion } from './question'
 import { dictionaryKeys, messages, resolveLocale } from './i18n'
 import { findPluginKey, openOwnPanel } from './open-panel'
+import { normalizeTitle } from './protocol'
+import { isSplitTab, RENAME_TIMEOUT_MS, renameTerminal } from './rename'
 import { needsReplyTasks, statusBarFor } from './status'
 import fsPromises, { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -98,13 +100,14 @@ const t = (key: string, state: 'working' | 'waiting' | 'done', question: string 
   workspaceName: 'A',
   project: 'my-app',
   branch: 'main',
-  title: `会話${key}`,
+  title: `セッション${key}`,
   state,
   stateStartedAt: at,
-  question
+  question,
+  renamable: true
 })
 
-test('ステータスバーに返事が要る会話の数を出し、0件なら灰色で出す', () => {
+test('ステータスバーに返事が要るセッションの数を出し、0件なら灰色で出す', () => {
   const none = statusBarFor([t('a', 'working', null, 1), t('b', 'done', null, 2)], 'ja')
   assert.equal(none.visible, true)
   assert.equal(none.text, '返事が要る 0')
@@ -114,10 +117,10 @@ test('ステータスバーに返事が要る会話の数を出し、0件なら�
   assert.equal(bar.text, '返事が要る 2')
   assert.equal(bar.tone, 'warning')
   // 新しい順に並べ、質問の文も添える
-  assert.ok(bar.tooltip.indexOf('会話b「push しますか？」') < bar.tooltip.indexOf('会話a'))
+  assert.ok(bar.tooltip.indexOf('セッションb「push しますか？」') < bar.tooltip.indexOf('セッションa'))
 })
 
-test('返事が要る会話を新しい順に返す', () => {
+test('返事が要るセッションを新しい順に返す', () => {
   const keys = needsReplyTasks([t('a', 'waiting', null, 1), t('b', 'done', 'x?', 3), t('c', 'done', null, 5)]).map((x) => x.key)
   assert.deepEqual(keys, ['b', 'a'])
 })
@@ -160,7 +163,7 @@ test('Orcaの表示言語がjaで始まれば日本語、それ以外は英語�
   assert.equal(messages('en').groupNeeds, 'Needs reply')
 })
 
-test('下の帯の文を英語でも出し、題名のない会話は「題名なし」と訳す', () => {
+test('下の帯の文を英語でも出し、題名のないセッションは「題名なし」と訳す', () => {
   assert.equal(statusBarFor([], 'en').text, 'Needs reply 0')
   const bar = statusBarFor([{ ...t('a', 'waiting', null, 1), title: '' }], 'en')
   assert.equal(bar.text, 'Needs reply 1')
@@ -368,7 +371,7 @@ async function withSessions(files: Record<string, string>, fn: (root: string) =>
   }
 }
 
-test('Codex の会話記録を、会話の id で日付のフォルダの下から探す', async () => {
+test('Codex の会話記録を、セッションの id で日付のフォルダの下から探す', async () => {
   await withSessions(
     {
       '2026/12/13/rollout-2026-12-13T10-00-00-aaaaaaaa-0000-0000-0000-000000000000.jsonl': '',
@@ -387,7 +390,7 @@ test('Codex の会話記録を、会話の id で日付のフォルダの下か�
   )
 })
 
-test('Codex の圧縮した会話記録と、末尾だけが同じ別の会話の記録は選ばない', async () => {
+test('Codex の圧縮した会話記録と、末尾だけが同じ別のセッションの会話記録は選ばない', async () => {
   const other = `ffffffff-ffff-ffff-ffff-${ID.slice(-12)}`
   await withSessions(
     {
@@ -431,7 +434,7 @@ test('Codex の会話記録は、rollout- のあとが開始時刻の形の名�
   )
 })
 
-test('Codex の会話の id が UUID の形でなければ、探さずに null を返す', async () => {
+test('Codex のセッションの id が UUID の形でなければ、探さずに null を返す', async () => {
   // (e)
   await withSessions({ [`2026/12/13/rollout-2026-12-13T00-00-00-${ID}.jsonl`]: '' }, async (root) => {
     for (const id of ['', ID.slice(-12), `../${ID}`, `2026/12/13/${ID}`, `${ID}/..`, `${ID}.jsonl`, ` ${ID}`]) {
@@ -458,7 +461,7 @@ async function countReaddir(fn: () => Promise<void>): Promise<number> {
   return calls
 }
 
-test('Codex の会話の id が UUID の形でなければ、フォルダを列挙しない', async () => {
+test('Codex のセッションの id が UUID の形でなければ、フォルダを列挙しない', async () => {
   await withSessions({ [`2026/12/13/rollout-2026-12-13T00-00-00-${ID}.jsonl`]: '' }, async (root) => {
     for (const id of ['', ID.slice(-12), `../${ID}`, `2026/12/13/${ID}`, `${ID}/..`, `${ID}.jsonl`, ` ${ID}`]) {
       assert.equal(await countReaddir(async () => void (await findRollout(id, root))), 0, id)
@@ -898,6 +901,124 @@ test('パネルを開く呼び出しは、時間切れのシグナルを指定�
       ['list', undefined],
       ['open', undefined]
     ]
+  )
+})
+
+test('セッション名は、制御文字の並びを空白 1 つにして前後の空白を落とし、途中の空白は残す', () => {
+  assert.equal(normalizeTitle('  レビュー  '), 'レビュー')
+  assert.equal(normalizeTitle('a\r\n\tb'), 'a b')
+  assert.equal(normalizeTitle('a\u0000b\u001f\u007fc'), 'a b c')
+  assert.equal(normalizeTitle('\n名前\n'), '名前')
+  assert.equal(normalizeTitle('a  b   c'), 'a  b   c')
+  assert.equal(normalizeTitle(' \n\t '), '')
+  assert.equal(normalizeTitle('--json "x" $HOME'), '--json "x" $HOME')
+})
+
+/** `orca terminal list --json` の出力。tabs は [ターミナルの id, タブの id] の並び */
+const terminalListJson = (tabs: [string, string][]) =>
+  JSON.stringify({ ok: true, result: { terminals: tabs.map(([handle, tabId]) => ({ handle, tabId, title: 'x' })) } })
+/** t1 が 1 ペインのタブにある一覧と、分割したタブにある一覧 */
+const SINGLE = terminalListJson([['t1', 'tab1'], ['t2', 'tab2'], ['t3', 'tab2']])
+const SPLIT = terminalListJson([['t0', 'tab0'], ['t1', 'tab1'], ['t2', 'tab1']])
+
+test('同じタブのターミナルが 2 つ以上あれば分割とし、一覧が読めないかターミナルがなければ分からないとする', () => {
+  assert.equal(isSplitTab(SINGLE, 't1'), false)
+  assert.equal(isSplitTab(SPLIT, 't1'), true)
+  assert.equal(isSplitTab(SPLIT, 't2'), true)
+  assert.equal(isSplitTab(SPLIT, 'gone'), null)
+  for (const output of ['', 'not json', 'null', '[]', '{}', '{"result":null}', '{"result":{}}', '{"result":{"terminals":{}}}', '{"result":{"terminals":[]}}', '{"result":{"terminals":[null,{"handle":"t1"}]}}']) {
+    assert.equal(isSplitTab(output, 't1'), null, output)
+  }
+})
+
+/**
+ * 差し替えた実行で renameTerminal を呼び、呼ばれた引数・待ち時間・シグナルを返す。answers は呼ばれた順に使う。
+ * 時刻は、1 回の実行ごとに elapsedMs だけ進む
+ */
+async function recordRename(title: string, answers: (string | Error)[], elapsedMs = 0): Promise<{ calls: RecordedRun[]; error: unknown }> {
+  const calls: RecordedRun[] = []
+  let time = 1_000_000
+  const saved = process.env.ORCA_CLI_COMMAND
+  // アプリに入っているものを直に指しているとやり直さないので、環境変数の影響を除く
+  delete process.env.ORCA_CLI_COMMAND
+  replaceCommandRunner(async (_cli, args, timeoutMs, killSignal) => {
+    calls.push({ args, timeoutMs, killSignal })
+    time += elapsedMs
+    const answer = answers.shift()
+    if (answer === undefined) throw new Error('no answer')
+    if (answer instanceof Error) throw answer
+    return answer
+  })
+  try {
+    await renameTerminal('t1', title, () => time)
+    return { calls, error: null }
+  } catch (error) {
+    return { calls, error }
+  } finally {
+    replaceCommandRunner(null)
+    if (saved !== undefined) process.env.ORCA_CLI_COMMAND = saved
+  }
+}
+
+const LIST_ARGS = ['terminal', 'list', '--json']
+const renameArgs = (title: string) => ['terminal', 'rename', '--terminal', 't1', `--title=${title}`, '--json']
+const paneTitleArgs = (title: string) => ['terminal', 'set-pane-title', '--terminal', 't1', `--title=${title}`, '--json']
+
+test('1 ペインのタブではタブ名を変えてペインの題名を消し、分割したタブではペインの題名だけを変える', async () => {
+  // 名前は --title=<値> の 1 引数で渡す
+  for (const title of ['新しい名前', '', '--json', `"a" 'b' $HOME \`x\``]) {
+    // rename と set-pane-title の出力は読まない
+    const single = await recordRename(title, [SINGLE, 'not json', ''])
+    assert.equal(single.error, null, title)
+    assert.deepEqual(single.calls.map((c) => c.args), [LIST_ARGS, renameArgs(title), paneTitleArgs('')], title)
+
+    const split = await recordRename(title, [SPLIT, 'not json'])
+    assert.equal(split.error, null, title)
+    assert.deepEqual(split.calls.map((c) => c.args), [LIST_ARGS, paneTitleArgs(title)], title)
+    // シグナルは既定のまま
+    assert.deepEqual([...single.calls, ...split.calls].map((c) => c.killSignal), Array(5).fill(undefined))
+  }
+})
+
+test('セッション名を変える途中でどれかが失敗したら、続きを呼ばずに失敗にする', async () => {
+  for (const output of ['not json', terminalListJson([['t2', 'tab2']])]) {
+    const unknown = await recordRename('x', [output, '', ''])
+    assert.ok(unknown.error instanceof Error, output)
+    assert.equal(unknown.calls.length, 1, output)
+  }
+  // 見つからない以外の失敗なので、やり直しもしない
+  for (const failure of [exitFailure(), timedOut()]) {
+    for (const before of [[], [SINGLE], [SINGLE, ''], [SPLIT]]) {
+      const failed = await recordRename('x', [...before, failure, '', ''])
+      assert.equal(failed.error, failure)
+      assert.equal(failed.calls.length, before.length + 1)
+    }
+  }
+})
+
+test('セッション名を変える時間は、すべての呼び出しで 5 秒を分け合う。残りがなければ続きを呼ばない', async () => {
+  assert.equal(RENAME_TIMEOUT_MS, 5000)
+  const single = await recordRename('x', [SINGLE, '', ''], 1500)
+  assert.equal(single.error, null)
+  assert.deepEqual(single.calls.map((c) => c.timeoutMs), [5000, 3500, 2000])
+  const split = await recordRename('x', [SPLIT, ''], 1500)
+  assert.equal(split.error, null)
+  assert.deepEqual(split.calls.map((c) => c.timeoutMs), [5000, 3500])
+
+  const spentByTwo = await recordRename('x', [SINGLE, '', ''], 2500)
+  assert.ok(spentByTwo.error instanceof Error)
+  assert.deepEqual(spentByTwo.calls.map((c) => c.args), [LIST_ARGS, renameArgs('x')])
+  const spentByList = await recordRename('x', [SPLIT, ''], 5000)
+  assert.ok(spentByList.error instanceof Error)
+  assert.deepEqual(spentByList.calls.map((c) => c.args), [LIST_ARGS])
+})
+
+test('セッション名を変えるコマンドは、見つからないときだけアプリに入っているものでやり直す', async () => {
+  const retried = await recordRename('x', [notFound(), SINGLE, notFound(), '', notFound(), ''])
+  assert.equal(retried.error, null)
+  assert.deepEqual(
+    retried.calls.map((c) => c.args),
+    [LIST_ARGS, LIST_ARGS, renameArgs('x'), renameArgs('x'), paneTitleArgs(''), paneTitleArgs('')]
   )
 })
 

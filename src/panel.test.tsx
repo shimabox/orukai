@@ -22,7 +22,8 @@ const task = (key: string, title: string, state: Task['state']): Task => ({
   title,
   state,
   stateStartedAt: Date.now(),
-  question: null
+  question: null,
+  renamable: true
 })
 
 test('状態ごとに並べ、押すとそのセッションへ移る', async () => {

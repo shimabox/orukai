@@ -29,7 +29,8 @@ const task = (
   title,
   state,
   stateStartedAt: now - ago,
-  question
+  question,
+  renamable: true
 })
 
 export default defineCheck({

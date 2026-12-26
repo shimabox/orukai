@@ -1,7 +1,7 @@
 // パネルの依頼に答えるワーカー。ワークスペースをまたいでセッションを集めるのと、タブへ移るのは
 // ワーカーにしかできない（パネルの agents.list はフォーカス中のワークスペースだけ）。
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentInfo, StartInput, StartTargets, Task } from './protocol'
+import { normalizeTitle, RENAME_TITLE_MAX, type AgentInfo, type StartInput, type StartTargets, type Task } from './protocol'
 import { AGENTS, findAgent } from './agents/registry'
 import type { AgentAdapter } from './agents/types'
 import { createInstalledAgents, selectableAgents, type InstalledAgentsLookup } from './agents/availability'
@@ -9,6 +9,7 @@ import { resolveLocale, type Locale } from './i18n'
 import { statusBarFor } from './status'
 import { findQuestion } from './question'
 import { openOwnPanel, warmPluginKey } from './open-panel'
+import { renameTerminal } from './rename'
 
 /** 一度に agents.list を投げる数。ワークスペースが多くても Orca を詰まらせない */
 const CONCURRENCY = 6
@@ -60,7 +61,9 @@ async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: 
           title,
           state: a.state,
           stateStartedAt: a.stateStartedAt,
-          question: null
+          question: null,
+          // タスク名が付いていると、タブ名やペインの題名を変えても一覧の題名は変わらない
+          renamable: Boolean(a.terminalId) && !a.task?.title
         } })
       }
     })
@@ -156,6 +159,21 @@ async function focusTask(orca: OrcaWorkerApi, terminalId: string | null, workspa
   return 'workspace'
 }
 
+/** セッション名を整えて変える。空なら付けた名前を消し、null を返す */
+async function renameTask(terminalId: string, raw: string): Promise<{ title: string | null }> {
+  // start と同じく、文はパネルが訳すので、コードだけを返す
+  if (!terminalId) throw Object.assign(new Error('no terminal'), { code: 'no_terminal' })
+  const title = normalizeTitle(raw)
+  if (title.length > RENAME_TITLE_MAX) throw Object.assign(new Error('title too long'), { code: 'title_too_long' })
+  try {
+    await renameTerminal(terminalId, title)
+  } catch {
+    // 元のメッセージにはコマンド行と入力した名前が入るので、パネルへ渡さない
+    throw Object.assign(new Error('rename failed'), { code: 'rename_failed' })
+  }
+  return { title: title || null }
+}
+
 /** 状態が変わってから数え直すまでの間（ミリ秒）。パネルと同じく、会話記録が遅れて書かれる分を待つ */
 const STATUS_DELAYS_MS = [400, 3000, 10000]
 /** 知らせが来ない変化（裏のコマンドが残っているセッション、ほかのワークスペースで閉じたタブ）を拾う間隔 */
@@ -179,6 +197,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('tasks.focus', async ({ terminalId, workspaceId }) => ({
     focused: await focusTask(orca, terminalId, workspaceId)
   }))
+
+  orca.panels.handle('tasks.rename', ({ terminalId, title }) => renameTask(terminalId, title))
 
   // ステータスバーの「返事が要る N」。右のサイドバーを閉じていても気づけるようにする
   let updating = false

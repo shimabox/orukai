@@ -45,6 +45,8 @@ In the “New request” form above the list, pick a place (an existing workspac
 | Idle | The agent finished its reply and is not asking anything (stopped within the last day). Collapsible | Ask for the next thing, or close it |
 | Idle (over 1 day) | Idle sessions that stopped more than a day ago. Collapsed by default | Close it if you no longer need it |
 
+You can rename a session right in the list. Click a row and a pencil appears at its right end. Press the pencil, type a name, and press Enter to save. Both the title in the list and the tab name in Orca change. Only the row you clicked last has the pencil, so no row has one right after you open the panel. In a split tab, only that session's title changes and the tab name stays the same. Save an empty name to clear the name you gave. Sessions without a terminal and those that have a task name can't be renamed, so clicking them shows no pencil.
+
 When any session needs a reply, a bell icon and “Needs reply N” appear at the left end of Orca's status bar, so you notice even with the right sidebar closed. Click it to open this panel. With none, it shows “Needs reply 0” in gray.
 
 The panel is in Japanese when Orca's display language is Japanese, and in English otherwise.
@@ -75,7 +77,7 @@ The first permission (`trusted-worker`) is shown as “Full access” in [Orca's
 The plugin's code does only the following.
 
 - Files: it reads the transcripts listed in the table under [How it tells sessions apart](#how-it-tells-sessions-apart), and writes nothing.
-- Commands: it runs only `orca`, to check which agents can be started and to open the panel.
+- Commands: it runs only `orca`, to check which agents can be started, to open the panel, and to rename a session.
 - Network: it makes no network requests, and it has no npm dependencies.
 
 All of the code is in `src/` and runs as it is, with no build step.

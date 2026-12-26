@@ -1,3 +1,4 @@
+import { atom } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import { SUCCESS_MESSAGE_MS, editBranch, editPrompt, replaceScheduler } from './start'
@@ -64,10 +65,17 @@ test('質問で終わったセッションは返事が要るに入れ、質問�
   })
   const view = await mount(panel, { host, locale: 'ja' })
   const tree = JSON.stringify(view.tree())
-  const needs = tree.slice(tree.indexOf('"border":"warning"'), tree.indexOf('"label":"待機中"'))
+  // 待機中の欄は、畳める欄の見出しから始まる
+  const idleStart = tree.indexOf('待機中 1 件')
+  assert.ok(idleStart > 0)
+  const needs = tree.slice(tree.indexOf('"border":"warning"'), idleStart)
   assert.ok(needs.includes('確認したい作業'))
   assert.ok(needs.includes('「push してよいですか？」'))
   assert.ok(!needs.includes('終わった作業'))
+  const idle = tree.slice(idleStart)
+  assert.ok(idle.includes('終わった作業'))
+  assert.ok(!idle.includes('確認したい作業'))
+  assert.ok(!idle.includes('push してよいですか？'))
   await view.unmount()
 })
 
@@ -280,6 +288,15 @@ function within<T>(ms: number, p: Promise<T>, what: string): Promise<T> {
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
 }
 
+/** 条件が成り立つまで待つ。操作が終わるのを待てない、途中の表示を見るのに使う */
+async function waitFor(done: () => boolean, what: string): Promise<void> {
+  const limit = Date.now() + 2000
+  while (!done()) {
+    if (Date.now() > limit) throw new Error(`${what} が 2000ms で現れない`)
+    await new Promise((resolve) => setTimeout(resolve, 1))
+  }
+}
+
 // 押したボタンの処理が終わるまで、view.type などの次の操作は始まらない。
 // 起動を待つ間の入力は、欄の onChange と同じ editPrompt・editBranch を直接呼んで作る
 
@@ -436,6 +453,583 @@ test('エージェントが 2 つ以上なら、行にエージェントの名�
     await view.press({ text: 'Codexに頼む' })
     assert.deepEqual(started, [{ mode: 'workspace', agent: 'codex', workspaceId: 'w1', prompt: '直して' }])
     assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+/** 名前を変えるテストの下ごしらえ。tasks を書き換えて refresh() すると、一覧が変わる */
+async function mountRename(
+  initial: Task[],
+  rename: (input: { terminalId: string; title: string }) => { title: string | null } | Promise<{ title: string | null }> = ({ title }) => ({
+    title: title || null
+  }),
+  options: { locale?: string; persisted?: Record<string, unknown>; focusFails?: boolean } = {}
+) {
+  const state = { tasks: initial, lists: 0, renames: [] as unknown[], focused: [] as unknown[] }
+  const host = mockHost({
+    requests: {
+      'tasks.list': () => {
+        state.lists++
+        return { tasks: state.tasks, agents: [CLAUDE], failedWorkspaces: 0 }
+      },
+      'tasks.focus': (input) => {
+        state.focused.push(input)
+        if (options.focusFails) throw new Error('移れません')
+        return { focused: 'terminal' }
+      },
+      'tasks.rename': (input) => {
+        state.renames.push(input)
+        return rename(input)
+      }
+    }
+  })
+  const view = await mount(panel, { host, locale: options.locale ?? 'ja', persisted: { plugin: options.persisted ?? {} } })
+  /** 一覧を tasks に変えて取り直す */
+  const refreshWith = async (tasks: Task[]) => {
+    state.tasks = tasks
+    await panel.refresh()
+    await view.settled()
+  }
+  return { view, state, refreshWith }
+}
+
+const HINT = 'Enterで保存、空なら名前を消します'
+const NAME = { type: 'Input', label: '新しいセッション名' }
+const CANCEL = { type: 'IconButton', label: 'やめる' }
+const pencil = (title: string) => ({ type: 'IconButton', label: `「${title}」のセッション名を変える` })
+const row = (title: string) => ({ type: 'ListItem', label: title })
+
+type View = Awaited<ReturnType<typeof mountRename>>['view']
+
+/** 出ているすべての鉛筆の、読み上げ用の名前 */
+const pencils = (view: View) =>
+  view.findAll({ type: 'IconButton' }).filter((n) => n.props.icon === 'edit').map((n) => n.props.label)
+
+/** 行を押して鉛筆を出し、その鉛筆を押して編集を始める */
+async function edit(view: View, title: string): Promise<void> {
+  await view.press(row(title))
+  await view.press(pencil(title))
+}
+
+test('鉛筆は最後に押した行にだけ出る。開いた直後と、変えられない行を押したあとは出ない', async () => {
+  const { view, state } = await mountRename([
+    task('t1', '直す', 'working'),
+    task('t2', 'ほか', 'waiting'),
+    { ...task('t3', '頼んだ作業', 'working'), renamable: false },
+    { ...task('t4', 'ターミナルなし', 'done'), terminalId: null, renamable: false }
+  ])
+  try {
+    assert.deepEqual(pencils(view), [])
+    // 読み上げ用の名前（label）には題名を入れ、ツールチップには入れない
+    await view.press(row('直す'))
+    assert.deepEqual(pencils(view), ['「直す」のセッション名を変える'])
+    assert.equal(view.find(pencil('直す'))?.props.tooltip, 'セッション名を変える')
+    assert.equal(view.find(pencil('直す'))?.props.size, 'xs')
+
+    await view.press(row('ほか'))
+    assert.deepEqual(pencils(view), ['「ほか」のセッション名を変える'])
+    for (const title of ['頼んだ作業', 'ターミナルなし']) {
+      await view.press(row('ほか'))
+      await view.press(row(title))
+      assert.deepEqual(pencils(view), [], title)
+    }
+    // どの行も、押せば移る
+    const to = (terminalId: string | null) => ({ terminalId, workspaceId: 'w1' })
+    assert.deepEqual(state.focused, [to('t1'), to('t2'), to('t2'), to('t3'), to('t2'), to(null)])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('移れなくても、押した行に鉛筆が出る', async () => {
+  const { view, state } = await mountRename([task('t1', '直す', 'working')], undefined, { focusFails: true })
+  try {
+    await view.press(row('直す'))
+    assert.equal(state.focused.length, 1)
+    assert.ok(has(view, '移れません'))
+    assert.deepEqual(pencils(view), ['「直す」のセッション名を変える'])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('鉛筆は、押したセッションが別の欄へ移っても付いていき、一覧から消えて戻ったら戻る', async () => {
+  const other = task('t2', 'ほか', 'working')
+  const { view, refreshWith } = await mountRename([task('t1', '直す', 'working'), other])
+  try {
+    await view.press(row('直す'))
+    await refreshWith([task('t1', '直す', 'waiting'), other])
+    assert.deepEqual(pencils(view), ['「直す」のセッション名を変える'])
+    await refreshWith([other])
+    assert.deepEqual(pencils(view), [])
+    await refreshWith([task('t1', '直す', 'done'), other])
+    assert.deepEqual(pencils(view), ['「直す」のセッション名を変える'])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('鉛筆を押しても移らない。編集中もほかの行は押せて、鉛筆はそちらに出し、書きかけは残す', async () => {
+  const { view, state } = await mountRename([
+    task('t1', '直す', 'working'),
+    task('t2', 'ほか', 'working'),
+    { ...task('t3', '頼んだ作業', 'working'), renamable: false }
+  ])
+  try {
+    await view.press(row('直す'))
+    assert.equal(state.focused.length, 1)
+    await view.press(pencil('直す'))
+    assert.equal(state.focused.length, 1)
+    assert.equal(view.findAll(NAME).length, 1)
+    assert.deepEqual(pencils(view), [])
+    // 押せなくなるのは編集中の行だけ
+    assert.equal(view.find(row('直す'))?.props.onPress, undefined)
+    for (const title of ['ほか', '頼んだ作業']) assert.notEqual(view.find(row(title))?.props.onPress, undefined, title)
+
+    await view.type(NAME, '書きかけ', { replace: true })
+    const key = view.find(NAME)?.key
+    await view.press(row('ほか'))
+    assert.deepEqual(state.focused.at(-1), { terminalId: 't2', workspaceId: 'w1' })
+    assert.deepEqual(pencils(view), ['「ほか」のセッション名を変える'])
+    assert.equal(view.find(NAME)?.key, key)
+    assert.equal(view.valueOf(NAME), '書きかけ')
+
+    // 名前を変えられない行も押せば移り、鉛筆はどこにも出ず、書きかけは残る
+    await view.press(row('頼んだ作業'))
+    assert.equal(state.focused.length, 3)
+    assert.deepEqual(state.focused.at(-1), { terminalId: 't3', workspaceId: 'w1' })
+    assert.deepEqual(pencils(view), [])
+    assert.equal(view.find(NAME)?.key, key)
+    assert.equal(view.valueOf(NAME), '書きかけ')
+
+    // 編集をやめても、鉛筆は最後に押した行のまま
+    await view.press(row('ほか'))
+    await view.press(CANCEL)
+    assert.deepEqual(pencils(view), ['「ほか」のセッション名を変える'])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+/** パネルのいちばん外側に並ぶ部品ごとに、中に出ている文と名前（title・label）のうち wanted にあるものを、上からの順に返す */
+function layoutOf(view: { tree(): unknown }, wanted: string[]): string[][] {
+  type Node = { props?: Record<string, unknown>; children?: unknown[] }
+  const collect = (node: unknown): unknown[] => {
+    if (!node || typeof node !== 'object') return [node]
+    const { props, children } = node as Node
+    return [props?.title, props?.label, ...(children ?? []).flatMap(collect)]
+  }
+  return ((view.tree() as Node).children ?? [])
+    .map((child) => [...new Set(collect(child))].filter((text): text is string => wanted.includes(text as string)))
+    .filter((found) => found.length > 0)
+}
+
+test('件数と更新ボタンの行は、「新しく頼む」欄と失敗の知らせの下、一覧のすぐ上に置く', async () => {
+  const wanted = [
+    '新しく頼む', 'うまくいきませんでした', '1 件のワークスペースは読めませんでした',
+    '2 件のセッション', '0 件のセッション', '取り直す',
+    '返事が要る', '待機中 1 件', 'セッションはありません'
+  ]
+  let listed = [task('t1', '直す', 'waiting'), task('t2', '終わった作業', 'done')]
+  let fail = false
+  const host = mockHost({
+    requests: {
+      'tasks.list': () => {
+        if (fail) throw new Error('読めません')
+        return { tasks: listed, agents: [CLAUDE], failedWorkspaces: 1 }
+      }
+    }
+  })
+  const view = await mount(panel, { host, locale: 'ja' })
+  try {
+    const FAILED = ['1 件のワークスペースは読めませんでした']
+    assert.deepEqual(layoutOf(view, wanted), [
+      ['新しく頼む'], FAILED, ['2 件のセッション', '取り直す'], ['返事が要る'], ['待機中 1 件']
+    ])
+
+    // 取得に失敗した知らせは、行の上に出す
+    fail = true
+    await panel.refresh()
+    await view.settled()
+    assert.deepEqual(layoutOf(view, wanted), [
+      ['新しく頼む'], ['うまくいきませんでした'], FAILED, ['2 件のセッション', '取り直す'], ['返事が要る'], ['待機中 1 件']
+    ])
+
+    // セッションがなくても行は出し、案内はその下に出す
+    fail = false
+    listed = []
+    await panel.refresh()
+    await view.settled()
+    assert.deepEqual(layoutOf(view, wanted), [
+      ['新しく頼む'], FAILED, ['0 件のセッション', '取り直す'], ['セッションはありません']
+    ])
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('鉛筆を押して名前を書き換え、Enter を押すと保存し、一覧を取り直す', async () => {
+  const { view, state } = await mountRename([task('t1', '直す', 'waiting')])
+  try {
+    assert.ok(!has(view, HINT))
+    await edit(view, '直す')
+    // 描き直すたびに値を渡すと、変換中の文字が上書きされる。value ではなく defaultValue で渡す
+    const input = view.find(NAME)
+    assert.equal(input?.props.defaultValue, '直す')
+    for (const prop of ['value', 'placeholder']) assert.ok(!(prop in (input?.props ?? {})), prop)
+    assert.ok(has(view, HINT))
+    assert.ok(view.find(CANCEL))
+    assert.equal(view.find(pencil('直す')), null)
+
+    const lists = state.lists
+    // 保存のあとに取り直したことが分かるよう、取り直しでは別の題名を返す
+    state.tasks = [task('t1', '取り直した名前', 'waiting')]
+    await view.type(NAME, '  新しい名前 ', { replace: true, submit: true })
+    await view.settled()
+    assert.deepEqual(state.renames, [{ terminalId: 't1', title: '新しい名前' }])
+    assert.equal(state.lists, lists + 1)
+    assert.equal(view.find(NAME), null)
+    assert.ok(view.find(row('取り直した名前')))
+    // 行は元に戻り、また鉛筆が出る
+    assert.ok(view.find(pencil('取り直した名前')))
+    assert.ok(!has(view, HINT))
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('付けた名前は、一覧の取り直しを待たずに出す', async () => {
+  let release: () => void = () => {}
+  let hold = false
+  const listed = [task('t1', '直す', 'working')]
+  const host = mockHost({
+    requests: {
+      'tasks.list': () => {
+        const answer = { tasks: listed, agents: [CLAUDE], failedWorkspaces: 0 }
+        return hold ? new Promise<typeof answer>((resolve) => (release = () => resolve(answer))) : answer
+      },
+      'tasks.focus': () => ({ focused: 'terminal' }),
+      'tasks.rename': () => ({ title: '新しい名前' })
+    }
+  })
+  const view = await mount(panel, { host, locale: 'ja' })
+  try {
+    await edit(view, '直す')
+    hold = true
+    const typing = view.type(NAME, '新しい名前', { replace: true, submit: true })
+    await waitFor(() => view.find(row('新しい名前')) !== null, '付けた名前の表示')
+    assert.equal(view.find(NAME), null)
+    hold = false
+    release()
+    await within(2000, typing, '名前の保存')
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('空で保存すると付けた名前を消すよう頼み、書き換えずに Enter を押したら何も頼まずに閉じる', async () => {
+  const { view, state, refreshWith } = await mountRename([task('t1', '直す', 'working')])
+  try {
+    await edit(view, '直す')
+    await view.submit(NAME)
+    assert.deepEqual(state.renames, [])
+    assert.equal(view.find(NAME), null)
+
+    // 編集の間に自動の題名が変わっても、書き換えていない古い題名を付けない
+    await view.press(pencil('直す'))
+    await refreshWith([task('t1', '変わった題名', 'working')])
+    assert.ok(view.find(row('変わった題名')))
+    await view.submit(NAME)
+    assert.deepEqual(state.renames, [])
+    assert.equal(view.find(NAME), null)
+
+    await view.press(pencil('変わった題名'))
+    await view.type(NAME, '', { replace: true, submit: true })
+    await view.settled()
+    assert.deepEqual(state.renames, [{ terminalId: 't1', title: '' }])
+    assert.equal(view.find(NAME), null)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('保存中は入力欄と鉛筆を無効にし、重ねて頼まない', async () => {
+  let resolve: () => void = () => {}
+  const { view, state } = await mountRename(
+    [task('t1', '直す', 'working'), task('t2', 'ほか', 'working')],
+    () => new Promise((r) => (resolve = () => r({ title: '新しい名前' })))
+  )
+  try {
+    await edit(view, '直す')
+    // 編集中にほかの行を押し、そちらに鉛筆を出しておく
+    await view.press(row('ほか'))
+    const typing = view.type(NAME, '新しい名前', { replace: true, submit: true })
+    await waitFor(() => has(view, '保存しています'), '保存中の表示')
+    assert.equal(state.renames.length, 1)
+    assert.equal(view.find(NAME)?.disabled, true)
+    assert.equal(view.find(pencil('ほか'))?.disabled, true)
+    assert.equal(view.find(CANCEL), null)
+    // 無効にした表示が間に合わずに届いた操作も、無視する。保存が終わるまで次の操作は始まらないので、直接呼ぶ
+    await panel.saveTitle(task('t1', '直す', 'working'), '別の名前')
+    panel.startEditing(task('t2', 'ほか', 'working'))
+    panel.cancelEditing()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(state.renames.length, 1)
+    assert.equal(view.findAll(NAME).length, 1)
+    assert.equal(view.find(NAME)?.props.defaultValue, '新しい名前')
+
+    resolve()
+    await within(2000, typing, '名前の保存')
+    await view.settled()
+    assert.deepEqual(state.renames, [{ terminalId: 't1', title: '新しい名前' }])
+    assert.equal(view.find(NAME), null)
+    assert.equal(view.find(pencil('ほか'))?.disabled, false)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('「やめる」を押すか、ほかのセッションの鉛筆を押すと、何も頼まずに下書きを捨てる', async () => {
+  const { view, state } = await mountRename([task('t1', '直す', 'working'), task('t2', 'ほか', 'working')])
+  try {
+    await edit(view, '直す')
+    await view.type(NAME, '書きかけ', { replace: true })
+    await view.press(CANCEL)
+    assert.equal(view.find(NAME), null)
+
+    // 押した行に鉛筆が戻るので、行を押し直さずに編集し直せる
+    await view.press(pencil('直す'))
+    assert.equal(view.find(NAME)?.props.defaultValue, '直す')
+    await view.type(NAME, '書きかけ', { replace: true })
+    await edit(view, 'ほか')
+    // 編集中の行は 1 つだけ
+    assert.equal(view.findAll(NAME).length, 1)
+    assert.equal(view.find(NAME)?.props.defaultValue, 'ほか')
+
+    await edit(view, '直す')
+    assert.equal(view.find(NAME)?.props.defaultValue, '直す')
+    assert.deepEqual(state.renames, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('編集中に取り直してセッションが別の欄へ移っても、下書きは残る。畳んだ欄は編集の間だけ開く', async () => {
+  // 待機中の欄は、初めから畳んでおく
+  const { view, state, refreshWith } = await mountRename([task('t1', '直す', 'working')], undefined, { persisted: { recentOpen: false } })
+  const idle = task('t1', '直す', 'done')
+  const recent = { type: 'Collapsible', label: '待機中 1 件' }
+  try {
+    await edit(view, '直す')
+    await view.type(NAME, '書きかけ', { replace: true })
+    // 同じ欄のまま取り直しても、入力欄を作り直さない
+    const key = view.find(NAME)?.key
+    await refreshWith([task('t1', '直す', 'working')])
+    assert.equal(view.find(NAME)?.key, key)
+    assert.equal(view.valueOf(NAME), '書きかけ')
+
+    await refreshWith([idle])
+    assert.equal(view.find(recent)?.props.open, true)
+    assert.equal(view.find(NAME)?.props.defaultValue, '書きかけ')
+    // 覚えている開閉は書き換えない
+    assert.equal(view.persisted.plugin.recentOpen, false)
+
+    await view.press(CANCEL)
+    assert.equal(view.find(recent)?.props.open, false)
+    assert.equal(view.find(row('直す')), null)
+    assert.deepEqual(state.renames, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('編集中に畳む操作をしても入力欄は見えたままで、編集が終わったときに畳まれる', async () => {
+  const { view } = await mountRename([task('t1', '直す', 'done')])
+  const recent = { type: 'Collapsible', label: '待機中 1 件' }
+  try {
+    await edit(view, '直す')
+    await view.toggle(recent)
+    assert.equal(view.persisted.plugin.recentOpen, false)
+    assert.ok(view.find(NAME))
+    await view.press(CANCEL)
+    assert.equal(view.find(recent)?.props.open, false)
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('編集中にセッションが消えるか、名前を変えられなくなったら入力欄を出さず、戻ったら下書きも戻る', async () => {
+  const { view, refreshWith } = await mountRename([task('t1', '直す', 'working')])
+  try {
+    await edit(view, '直す')
+    await view.type(NAME, '書きかけ', { replace: true })
+    await refreshWith([])
+    assert.equal(view.find(NAME), null)
+    await refreshWith([{ ...task('t1', '直す', 'working'), renamable: false }])
+    assert.equal(view.find(NAME), null)
+    await refreshWith([task('t1', '直す', 'working')])
+    assert.equal(view.find(NAME)?.props.defaultValue, '書きかけ')
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('名前を変えられなかったら、下書きを残して知らせ、書き始めたら知らせを消す', async () => {
+  const { view, state } = await mountRename([task('t1', '直す', 'working')], () => {
+    throw new Error('内部のくわしい文')
+  })
+  try {
+    await edit(view, '直す')
+    const lists = state.lists
+    await view.type(NAME, '新しい名前', { replace: true, submit: true })
+    await view.settled()
+    assert.ok(has(view, 'セッション名を変えられませんでした'))
+    assert.ok(!has(view, '内部のくわしい文'))
+    // 失敗の文は、案内の代わりに出す
+    assert.ok(!has(view, HINT))
+    assert.equal(view.find(NAME)?.props.defaultValue, '新しい名前')
+    assert.equal(view.find(NAME)?.disabled, false)
+    // 閉じたターミナルのセッションが一覧から外れるよう、失敗しても取り直す
+    assert.equal(state.lists, lists + 1)
+    await view.type(NAME, '2')
+    assert.ok(!has(view, 'セッション名を変えられませんでした'))
+    assert.ok(has(view, HINT))
+    assert.equal(view.find(NAME)?.props.defaultValue, '新しい名前2')
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('保存に失敗したあとは、編集を始めたときの題名に書き直しても頼む。編集し直したら、また書き換えなければ頼まない', async () => {
+  let fail = true
+  const { view, state } = await mountRename([task('t1', '直す', 'working')], ({ title }) => {
+    if (fail) throw new Error('rename failed')
+    return { title }
+  })
+  try {
+    await edit(view, '直す')
+    await view.type(NAME, '新しい名前', { replace: true, submit: true })
+    await view.settled()
+    assert.ok(has(view, 'セッション名を変えられませんでした'))
+    // 長すぎて頼まなかったときも、頼んだことがあるのは変わらない
+    await view.type(NAME, 'x'.repeat(201), { replace: true, submit: true })
+    assert.equal(state.renames.length, 1)
+
+    // 途中まで変わっていることがあるので、元の題名でも頼む
+    fail = false
+    await view.type(NAME, '直す', { replace: true, submit: true })
+    await view.settled()
+    assert.deepEqual(state.renames, [
+      { terminalId: 't1', title: '新しい名前' },
+      { terminalId: 't1', title: '直す' }
+    ])
+    assert.equal(view.find(NAME), null)
+
+    await view.press(pencil('直す'))
+    await view.submit(NAME)
+    assert.equal(state.renames.length, 2)
+    assert.equal(view.find(NAME), null)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('長すぎる名前は頼まずに知らせる', async () => {
+  const { view, state } = await mountRename([task('t1', '直す', 'working')])
+  try {
+    await edit(view, '直す')
+    await view.type(NAME, 'x'.repeat(201), { replace: true, submit: true })
+    assert.deepEqual(state.renames, [])
+    assert.ok(has(view, 'セッション名が長すぎます（200文字まで）'))
+    assert.ok(view.find(NAME))
+    await view.type(NAME, 'x'.repeat(200), { replace: true, submit: true })
+    await view.settled()
+    assert.deepEqual(state.renames, [{ terminalId: 't1', title: 'x'.repeat(200) }])
+    assert.equal(view.find(NAME), null)
+  } finally {
+    await view.unmount()
+  }
+})
+
+/** setup だけを呼ぶ。mount し直すとテストの側ですべての状態が初めに戻るので、パネルを閉じたときの後始末は、これで確かめる */
+function setupOnly() {
+  const subscriptions: { dispose(): void }[] = []
+  const cleanup = panel.setup({ subscriptions, signal: new AbortController().signal, visible: atom(true), panel: { id: 'orukai' } })
+  return { cleanup, subscriptions }
+}
+
+test('パネルを閉じる前に始めた保存は、開き直したあとの編集を閉じない', async () => {
+  let resolve: () => void = () => {}
+  const { view } = await mountRename([task('t1', '直す', 'working'), task('t2', 'ほか', 'working')], () => new Promise((r) => (resolve = () => r({ title: '新しい名前' }))))
+  const { cleanup, subscriptions } = setupOnly()
+  try {
+    await edit(view, '直す')
+    const typing = view.type(NAME, '新しい名前', { replace: true, submit: true })
+    await waitFor(() => has(view, '保存しています'), '保存中の表示')
+    cleanup()
+    // 開き直して、ほかのセッションを編集し始める
+    panel.startEditing(task('t2', 'ほか', 'working'))
+    resolve()
+    await within(2000, typing, '名前の保存')
+    await view.settled()
+    assert.equal(view.find(NAME)?.props.defaultValue, 'ほか')
+    assert.equal(view.find(NAME)?.disabled, false)
+  } finally {
+    subscriptions.forEach((s) => s.dispose())
+    await view.unmount()
+  }
+})
+
+test('パネルを閉じると編集をやめ、下書きも鉛筆も残さない', async () => {
+  const { view } = await mountRename([task('t1', '直す', 'working')])
+  const { cleanup, subscriptions } = setupOnly()
+  try {
+    await edit(view, '直す')
+    await view.type(NAME, '書きかけ', { replace: true })
+    cleanup()
+    await view.settled()
+    assert.equal(view.find(NAME), null)
+    assert.deepEqual(pencils(view), [])
+    await edit(view, '直す')
+    assert.equal(view.find(NAME)?.props.defaultValue, '直す')
+  } finally {
+    subscriptions.forEach((s) => s.dispose())
+    await view.unmount()
+  }
+})
+
+test('英語の表示でも名前を変えられる。題名のないセッションの鉛筆には (untitled) と書く', async () => {
+  const { view, state } = await mountRename([task('t1', '', 'working')], undefined, { locale: 'en-US' })
+  try {
+    const button = { type: 'IconButton', label: 'Rename “(untitled)”' }
+    assert.equal(view.find(button), null)
+    await view.press(row('(untitled)'))
+    assert.equal(view.find(button)?.props.label, 'Rename “(untitled)”')
+    assert.equal(view.find(button)?.props.tooltip, 'Rename session')
+    await view.press(button)
+    const name = { type: 'Input', label: 'New session name' }
+    assert.equal(view.find(name)?.props.defaultValue, '')
+    assert.ok(has(view, 'Press Enter to save. Save empty to clear the name.'))
+    assert.ok(view.find({ type: 'IconButton', label: 'Cancel' }))
+    await view.type(name, 'Fix login', { submit: true })
+    await view.settled()
+    assert.deepEqual(state.renames, [{ terminalId: 't1', title: 'Fix login' }])
   } finally {
     await view.unmount()
   }

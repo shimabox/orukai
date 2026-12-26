@@ -2,7 +2,7 @@
 import { messages, type Locale } from './i18n'
 import { needsReply, type Task } from './protocol'
 
-/** 返事が要る会話を、新しい順に */
+/** 返事が要るセッションを、新しい順に */
 export function needsReplyTasks(tasks: Task[]): Task[] {
   return tasks.filter(needsReply).sort((a, b) => b.stateStartedAt - a.stateStartedAt)
 }

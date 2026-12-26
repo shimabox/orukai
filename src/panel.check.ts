@@ -1,4 +1,4 @@
-// `orca plugin check` は場面ごとにパネルを描く。会話がある場面とない場面を用意する
+// `orca plugin check` は場面ごとにパネルを描く。セッションがある場面とない場面を用意する
 import { defineCheck } from 'orca/testing'
 import type { Task } from './protocol'
 

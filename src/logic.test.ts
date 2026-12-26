@@ -98,13 +98,13 @@ const t = (key: string, state: 'working' | 'waiting' | 'done', question: string 
   workspaceName: 'A',
   project: 'my-app',
   branch: 'main',
-  title: `会話${key}`,
+  title: `セッション${key}`,
   state,
   stateStartedAt: at,
   question
 })
 
-test('ステータスバーに返事が要る会話の数を出し、0件なら灰色で出す', () => {
+test('ステータスバーに返事が要るセッションの数を出し、0件なら灰色で出す', () => {
   const none = statusBarFor([t('a', 'working', null, 1), t('b', 'done', null, 2)], 'ja')
   assert.equal(none.visible, true)
   assert.equal(none.text, '返事が要る 0')
@@ -114,10 +114,10 @@ test('ステータスバーに返事が要る会話の数を出し、0件なら�
   assert.equal(bar.text, '返事が要る 2')
   assert.equal(bar.tone, 'warning')
   // 新しい順に並べ、質問の文も添える
-  assert.ok(bar.tooltip.indexOf('会話b「push しますか？」') < bar.tooltip.indexOf('会話a'))
+  assert.ok(bar.tooltip.indexOf('セッションb「push しますか？」') < bar.tooltip.indexOf('セッションa'))
 })
 
-test('返事が要る会話を新しい順に返す', () => {
+test('返事が要るセッションを新しい順に返す', () => {
   const keys = needsReplyTasks([t('a', 'waiting', null, 1), t('b', 'done', 'x?', 3), t('c', 'done', null, 5)]).map((x) => x.key)
   assert.deepEqual(keys, ['b', 'a'])
 })
@@ -160,7 +160,7 @@ test('Orcaの表示言語がjaで始まれば日本語、それ以外は英語�
   assert.equal(messages('en').groupNeeds, 'Needs reply')
 })
 
-test('下の帯の文を英語でも出し、題名のない会話は「題名なし」と訳す', () => {
+test('下の帯の文を英語でも出し、題名のないセッションは「題名なし」と訳す', () => {
   assert.equal(statusBarFor([], 'en').text, 'Needs reply 0')
   const bar = statusBarFor([{ ...t('a', 'waiting', null, 1), title: '' }], 'en')
   assert.equal(bar.text, 'Needs reply 1')
@@ -368,7 +368,7 @@ async function withSessions(files: Record<string, string>, fn: (root: string) =>
   }
 }
 
-test('Codex の会話記録を、会話の id で日付のフォルダの下から探す', async () => {
+test('Codex の会話記録を、セッションの id で日付のフォルダの下から探す', async () => {
   await withSessions(
     {
       '2026/12/13/rollout-2026-12-13T10-00-00-aaaaaaaa-0000-0000-0000-000000000000.jsonl': '',
@@ -387,7 +387,7 @@ test('Codex の会話記録を、会話の id で日付のフォルダの下か�
   )
 })
 
-test('Codex の圧縮した会話記録と、末尾だけが同じ別の会話の記録は選ばない', async () => {
+test('Codex の圧縮した会話記録と、末尾だけが同じ別のセッションの会話記録は選ばない', async () => {
   const other = `ffffffff-ffff-ffff-ffff-${ID.slice(-12)}`
   await withSessions(
     {
@@ -431,7 +431,7 @@ test('Codex の会話記録は、rollout- のあとが開始時刻の形の名�
   )
 })
 
-test('Codex の会話の id が UUID の形でなければ、探さずに null を返す', async () => {
+test('Codex のセッションの id が UUID の形でなければ、探さずに null を返す', async () => {
   // (e)
   await withSessions({ [`2026/12/13/rollout-2026-12-13T00-00-00-${ID}.jsonl`]: '' }, async (root) => {
     for (const id of ['', ID.slice(-12), `../${ID}`, `2026/12/13/${ID}`, `${ID}/..`, `${ID}.jsonl`, ` ${ID}`]) {
@@ -458,7 +458,7 @@ async function countReaddir(fn: () => Promise<void>): Promise<number> {
   return calls
 }
 
-test('Codex の会話の id が UUID の形でなければ、フォルダを列挙しない', async () => {
+test('Codex のセッションの id が UUID の形でなければ、フォルダを列挙しない', async () => {
   await withSessions({ [`2026/12/13/rollout-2026-12-13T00-00-00-${ID}.jsonl`]: '' }, async (root) => {
     for (const id of ['', ID.slice(-12), `../${ID}`, `2026/12/13/${ID}`, `${ID}/..`, `${ID}.jsonl`, ` ${ID}`]) {
       assert.equal(await countReaddir(async () => void (await findRollout(id, root))), 0, id)

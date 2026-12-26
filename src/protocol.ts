@@ -9,24 +9,24 @@ export type AgentInfo = { id: string; label: string }
 export type Task = {
   /** 一覧の行の key。terminalId があればそれ、なければワークスペースと題名から作る */
   key: string
-  /** 会話の相手のエージェント。AgentInfo の id */
+  /** セッションのエージェント。AgentInfo の id */
   agent: string
   terminalId: string | null
-  /** エージェントの会話の id。会話記録を探すのに使う */
+  /** エージェントのセッションの id。会話記録を探すのに使う */
   sessionId: string | null
   workspaceId: string
   workspaceName: string
   project: string | null
   branch: string | null
-  /** 会話の題名。題名がなければ空文字（表示する側で「題名なし」と訳す） */
+  /** セッションの題名。題名がなければ空文字（表示する側で「題名なし」と訳す） */
   title: string
   state: TaskState
   stateStartedAt: number
-  /** 返答を出し終えた（done）会話で、最後の返答が質問で終わっていれば、その文 */
+  /** 返答を出し終えた（done）セッションで、最後の返答が質問で終わっていれば、その文 */
   question: string | null
 }
 
-/** 人の返事が要る会話か。Orca が止まっていると言っているか、最後の返答が質問で終わっている */
+/** 人の返事が要るセッションか。Orca が止まっていると言っているか、最後の返答が質問で終わっている */
 export function needsReply(task: Pick<Task, 'state' | 'question'>): boolean {
   return task.state === 'blocked' || task.state === 'waiting' || task.question !== null
 }
@@ -54,9 +54,9 @@ declare module 'orca' {
     'start.targets': { output: StartTargets }
     /** エージェントを起動して最初の依頼を送る。タブへは移らない */
     'start.run': { input: StartInput; output: { workspaceId: string; terminalId: string | null } }
-    /** すべてのワークスペースの、対応するエージェントの会話 */
+    /** すべてのワークスペースの、対応するエージェントのセッション */
     'tasks.list': { output: { tasks: Task[]; agents: AgentInfo[]; failedWorkspaces: number } }
-    /** 会話のタブへ移る。ターミナルに移れなければワークスペースを開く */
+    /** セッションのタブへ移る。ターミナルに移れなければワークスペースを開く */
     'tasks.focus': {
       input: { terminalId: string | null; workspaceId: string }
       output: { focused: 'terminal' | 'workspace' }

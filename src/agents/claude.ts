@@ -29,7 +29,7 @@ async function findTranscript(sessionId: string, workspacePath: string): Promise
     fileCache.set(sessionId, direct)
     return direct
   }
-  // サブフォルダで起動した会話は、フォルダを順に探す
+  // サブフォルダで起動したセッションは、フォルダを順に探す
   let dirs: string[] = []
   try {
     dirs = await readdir(root)

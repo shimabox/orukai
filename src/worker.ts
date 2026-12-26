@@ -1,4 +1,4 @@
-// パネルの依頼に答えるワーカー。ワークスペースをまたいで会話を集めるのと、タブへ移るのは
+// パネルの依頼に答えるワーカー。ワークスペースをまたいでセッションを集めるのと、タブへ移るのは
 // ワーカーにしかできない（パネルの agents.list はフォーカス中のワークスペースだけ）。
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentInfo, StartInput, StartTargets, Task } from './protocol'
@@ -27,7 +27,7 @@ export function replaceInstalledAgents(next: InstalledAgentsLookup): void {
 
 async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: AgentInfo[]; failedWorkspaces: number }> {
   const { workspaces } = await orca.host.call('workspace.list', { includeStatus: true })
-  // ターミナルのないワークスペースには会話もない
+  // ターミナルのないワークスペースにはセッションもない
   const targets = workspaces.filter((w) => (w.status?.terminalCount ?? 1) > 0)
 
   const found: { task: Task; workspacePath: string }[] = []
@@ -44,7 +44,7 @@ async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: 
         return
       }
       for (const a of result.value.agents) {
-        // 対応していないエージェントの会話は並べない
+        // 対応していないエージェントのセッションは並べない
         const adapter = findAgent(a.agent)
         if (!adapter) continue
         const title = a.task?.title || a.title || ''
@@ -78,7 +78,7 @@ async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: 
         // Orca の時刻は作業を始めたときのものなので、ターンが終わった時刻に直す
         if (transcript.turnEndedAt) task.stateStartedAt = transcript.turnEndedAt
       }
-      // 返答を出し終えた会話は、最後の返答が質問で終わっていないかを見る
+      // 返答を出し終えたセッションは、最後の返答が質問で終わっていないかを見る
       task.question = transcript.lastReply ? findQuestion(transcript.lastReply) : null
     })
   )
@@ -142,7 +142,7 @@ export async function start(orca: OrcaWorkerApi, input: StartInput): Promise<{ w
   return { workspaceId: created.workspaceId, terminalId: created.terminalId ?? null }
 }
 
-/** 会話のタブへ移る。ターミナルに移れなければワークスペースを開く */
+/** セッションのタブへ移る。ターミナルに移れなければワークスペースを開く */
 async function focusTask(orca: OrcaWorkerApi, terminalId: string | null, workspaceId: string): Promise<'terminal' | 'workspace'> {
   if (terminalId) {
     try {
@@ -158,7 +158,7 @@ async function focusTask(orca: OrcaWorkerApi, terminalId: string | null, workspa
 
 /** 状態が変わってから数え直すまでの間（ミリ秒）。パネルと同じく、会話記録が遅れて書かれる分を待つ */
 const STATUS_DELAYS_MS = [400, 3000, 10000]
-/** 知らせが来ない変化（裏のコマンドが残っている会話、ほかのワークスペースで閉じたタブ）を拾う間隔 */
+/** 知らせが来ない変化（裏のコマンドが残っているセッション、ほかのワークスペースで閉じたタブ）を拾う間隔 */
 const STATUS_POLL_MS = 30000
 
 let poll: ReturnType<typeof setInterval> | null = null

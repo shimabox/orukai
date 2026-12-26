@@ -1,4 +1,4 @@
-// すべてのワークスペースのエージェントの会話を状態ごとに並べ、押すとその会話のタブへ移る。
+// すべてのワークスペースのエージェントのセッションを状態ごとに並べ、押すとそのセッションのタブへ移る。
 import {
   atom,
   env,
@@ -47,7 +47,7 @@ const COLLAPSIBLE = { recent: recentOpen, old: oldOpen } as const
 
 type Group = { id: string; label: keyof Pick<Messages, 'groupNeeds' | 'groupWorking' | 'groupRecent' | 'groupOld'>; match: (task: Task, now: number) => boolean; tone: Tone; icon: IconName }
 
-/** 待機中の会話を「最近」と「それより前」に分ける境目 */
+/** 待機中のセッションを「最近」と「それより前」に分ける境目 */
 export const RECENT_MS = 24 * 60 * 60 * 1000
 
 const idle = (t: Task) => t.state === 'done' && !needsReply(t)
@@ -55,7 +55,7 @@ const idle = (t: Task) => t.state === 'done' && !needsReply(t)
 const GROUPS: Group[] = [
   { id: 'needs', label: 'groupNeeds', match: needsReply, tone: 'warning', icon: 'bell' },
   { id: 'working', label: 'groupWorking', match: (t) => t.state === 'working', tone: 'accent', icon: 'activity' },
-  // 人は直近の会話を触ることが多いので、1 日以内のものは開いたまま並べる
+  // 人は直近のセッションを触ることが多いので、1 日以内のものは開いたまま並べる
   { id: 'recent', label: 'groupRecent', match: (t, now) => idle(t) && now - t.stateStartedAt <= RECENT_MS, tone: 'neutral', icon: 'pause' },
   { id: 'old', label: 'groupOld', match: (t, now) => idle(t) && now - t.stateStartedAt > RECENT_MS, tone: 'neutral', icon: 'pause' }
 ]
@@ -124,7 +124,7 @@ export function setup(ctx: PanelContext): () => void {
     on('agent.status.changed', scheduleRefresh),
     on('workspace.created', scheduleRefresh),
     on('workspace.removed', scheduleRefresh),
-    // タブを開いた・閉じたとき（フォーカス中のワークスペース）。閉じた会話を一覧から外す
+    // タブを開いた・閉じたとき（フォーカス中のワークスペース）。閉じたセッションを一覧から外す
     on('workspace.changed', scheduleRefresh),
     // 新しく頼む欄の「今のワークスペース」と、選べる場所を新しくする
     on('workspace.changed', () => void loadTargets()),
@@ -144,7 +144,7 @@ export function setup(ctx: PanelContext): () => void {
   }
 }
 
-/** 行の 2 行目。対応するエージェントが 2 つ以上あるときは、どのエージェントの会話かも出す */
+/** 行の 2 行目。対応するエージェントが 2 つ以上あるときは、どのエージェントのセッションかも出す */
 function where(task: Task): string {
   const place = task.project ? `${task.project} / ${task.workspaceName}` : task.workspaceName
   const known = read(agents)
@@ -207,7 +207,7 @@ export default function Panel() {
   if (all === null && !err) return <Spinner label={m().loading} />
 
   const list = all ?? []
-  // 30 秒ごとに取り直して描き直すので、境目をまたいだ会話もそのうちに移る
+  // 30 秒ごとに取り直して描き直すので、境目をまたいだセッションもそのうちに移る
   const now = Date.now()
   const byGroup = GROUPS.map((group) => ({
     group,

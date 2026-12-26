@@ -1,4 +1,4 @@
-// Codex のアダプタ。会話記録（~/.codex/sessions/<年>/<月>/<日>/rollout-<開始時刻>-<会話の id>.jsonl）から、
+// Codex のアダプタ。会話記録（~/.codex/sessions/<年>/<月>/<日>/rollout-<開始時刻>-<セッションの id>.jsonl）から、
 // 最後の返答と、最後のターンが終わったかを読む。
 import { existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
@@ -34,7 +34,7 @@ async function listDesc(dir: string, pattern: RegExp): Promise<string[]> {
 }
 
 /**
- * 会話の id から、会話記録のファイルを探す。年、月、日のフォルダを新しい順にたどり、
+ * セッションの id から、会話記録のファイルを探す。年、月、日のフォルダを新しい順にたどり、
  * ファイル名の末尾の UUID が id と完全に一致するものを選ぶ。見つからなければ null
  */
 export async function findRollout(sessionId: string, sessionsRoot: string, now: number = Date.now()): Promise<string | null> {

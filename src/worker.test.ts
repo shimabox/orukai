@@ -51,7 +51,7 @@ const ws = (id: string, name: string, terminalCount = 1) => ({
   status: { state: 'active', unread: false, terminalCount, lastActivityAt: 0 }
 })
 
-test('ワークスペースをまたいで、対応するエージェントの会話だけを集める', async () => {
+test('ワークスペースをまたいで、対応するエージェントのセッションだけを集める', async () => {
   const host = mockHost({
     results: {
       'workspace.list': { workspaces: [ws('w1', 'A'), ws('w2', 'B'), ws('w3', 'C', 0), ws('w4', 'D')], truncated: false },

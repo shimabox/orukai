@@ -25,7 +25,7 @@ const task = (key: string, title: string, state: Task['state']): Task => ({
   question: null
 })
 
-test('状態ごとに並べ、押すとその会話へ移る', async () => {
+test('状態ごとに並べ、押すとそのセッションへ移る', async () => {
   const focused: unknown[] = []
   const host = mockHost({
     requests: {
@@ -52,7 +52,7 @@ test('状態ごとに並べ、押すとその会話へ移る', async () => {
   await view.unmount()
 })
 
-test('質問で終わった会話は返事が要るに入れ、質問の文を出す', async () => {
+test('質問で終わったセッションは返事が要るに入れ、質問の文を出す', async () => {
   const host = mockHost({
     requests: {
       'tasks.list': () => ({
@@ -84,10 +84,10 @@ test('待機中は 1 日以内とそれより前に分け、前のものは畳�
   await view.unmount()
 })
 
-test('会話がなければそう出す', async () => {
+test('セッションがなければそう出す', async () => {
   const host = mockHost({ requests: { 'tasks.list': () => ({ tasks: [], agents: [CLAUDE], failedWorkspaces: 0 }) } })
   const view = await mount(panel, { host, locale: 'ja' })
-  assert.ok(has(view, '会話はありません'))
+  assert.ok(has(view, 'セッションはありません'))
   assert.ok(has(view, 'Orca のターミナルで Claude を動かすと、ここに出ます。'))
   await view.unmount()
 })

@@ -8,7 +8,7 @@ OrcaでClaudeなどのコーディングエージェントを何本も並行し�
 
 | 日本語表示 | 英語表示 |
 |---|---|
-| <img src="docs/screenshot.png" alt="日本語表示のorukaiのパネル。上に「新しく頼む」欄があり、その下にセッションが「返事が要る」「作業中」「待機中」に分かれて並ぶ" width="340"> | <img src="docs/screenshot.en.png" alt="英語表示のorukaiのパネル。上に「New request」欄があり、その下にセッションが「Needs reply」「Working」「Idle」に分かれて並ぶ" width="340"> |
+| <img src="docs/screenshot.png" alt="日本語表示のorukaiのパネル。上に「新しく頼む」欄があり、その下にセッションが「返事が要る」「作業中」「ブックマーク」「待機中」に分かれて並ぶ" width="340"> | <img src="docs/screenshot.en.png" alt="英語表示のorukaiのパネル。上に「New request」欄があり、その下にセッションが「Needs reply」「Working」「Bookmarks」「Idle」に分かれて並ぶ" width="340"> |
 
 ## 対応するエージェント
 

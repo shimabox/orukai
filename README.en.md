@@ -8,7 +8,7 @@ When you run several coding agents such as Claude in parallel in Orca, orukai ma
 
 | English | Japanese |
 |---|---|
-| <img src="docs/screenshot.en.png" alt="The orukai panel in English. A “New request” form at the top, and below it the sessions grouped into “Needs reply”, “Working” and “Idle”" width="340"> | <img src="docs/screenshot.png" alt="The orukai panel in Japanese, with the same layout" width="340"> |
+| <img src="docs/screenshot.en.png" alt="The orukai panel in English. A “New request” form at the top, and below it the sessions grouped into “Needs reply”, “Working”, “Bookmarks” and “Idle”" width="340"> | <img src="docs/screenshot.png" alt="The orukai panel in Japanese, with the same layout" width="340"> |
 
 ## Supported agents
 

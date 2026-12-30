@@ -42,8 +42,13 @@ In the “New request” form above the list, pick a place (an existing workspac
 |---|---|---|
 | Needs reply | The agent ended its reply with a question or a request, or it is stopped on a confirmation such as a tool permission. The sentence you are being asked is shown | Reply |
 | Working | The agent is still writing its reply | Wait |
+| Bookmarks | Sessions you bookmarked. They stay in the order you added them, whatever their status. The icon on the left shows the current status. The group is hidden when no listed session is bookmarked | Open the sessions you keep coming back to |
 | Idle | The agent finished its reply and is not asking anything (stopped within the last day). Collapsible | Ask for the next thing, or close it |
 | Idle (over 1 day) | Idle sessions that stopped more than a day ago. Collapsed by default | Close it if you no longer need it |
+
+You can bookmark the sessions you keep coming back to. Click a row and a star appears at its right end, to the left of the pencil. Press the star to add the session to “Bookmarks”, and press it again to remove it. A bookmarked session stays under “Bookmarks” when its status changes. It is not listed under “Working” or “Idle”, but when it needs a reply it appears under both “Needs reply” and “Bookmarks”, so you don't miss it.
+
+A bookmark belongs to a tab. In a split tab, it belongs to a single pane. Bookmarks are kept when you restart Orca and when you start a new conversation in the same terminal. If you resume the same conversation in another tab, the bookmark follows it as long as orukai can tell it is the same session. “Bookmarks” lists only sessions in tabs that are open now. Sessions without a terminal show no star and can't be bookmarked.
 
 You can rename a session right in the list. Click a row and a pencil appears at its right end. Press the pencil, type a name, and press Enter to save. Both the title in the list and the tab name in Orca change. Only the row you clicked last has the pencil, so no row has one right after you open the panel. In a split tab, only that session's title changes and the tab name stays the same. Save an empty name to clear the name you gave. Sessions without a terminal and those that have a task name can't be renamed, so clicking them shows no pencil.
 

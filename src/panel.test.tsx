@@ -466,12 +466,19 @@ async function mountRename(
   }),
   options: { locale?: string; persisted?: Record<string, unknown>; focusFails?: boolean } = {}
 ) {
-  const state = { tasks: initial, lists: 0, renames: [] as unknown[], focused: [] as unknown[] }
+  // answer は、一覧の答えの欠けを変えるのに使う
+  const state = {
+    tasks: initial,
+    answer: {} as { failedWorkspaces?: number; truncated?: boolean },
+    lists: 0,
+    renames: [] as unknown[],
+    focused: [] as unknown[]
+  }
   const host = mockHost({
     requests: {
       'tasks.list': () => {
         state.lists++
-        return { tasks: state.tasks, agents: [CLAUDE], failedWorkspaces: 0 }
+        return { tasks: state.tasks, agents: [CLAUDE], failedWorkspaces: 0, ...state.answer }
       },
       'tasks.focus': (input) => {
         state.focused.push(input)
@@ -1031,6 +1038,469 @@ test('英語の表示でも名前を変えられる。題名のないセッシ�
     await view.settled()
     assert.deepEqual(state.renames, [{ terminalId: 't1', title: 'Fix login' }])
   } finally {
+    await view.unmount()
+  }
+})
+
+const DAY = 24 * 60 * 60 * 1000
+const oldTask = (key: string, title: string): Task => ({ ...task(key, title, 'done'), stateStartedAt: Date.now() - 3 * DAY })
+const mark = (terminalId: string, sessionId: string | null = null) => ({ terminalId, sessionId })
+const addStar = (title: string) => ({ type: 'IconButton', label: `「${title}」をブックマークする` })
+const removeStar = (title: string) => ({ type: 'IconButton', label: `「${title}」のブックマークを外す` })
+const stars = (view: View) => view.findAll({ type: 'IconButton' }).filter((n) => n.props.icon === 'star').map((n) => n.props.label)
+
+type Node = { type: string; props?: Record<string, unknown>; children?: (Node | string)[] }
+type DrawnRow = { title: unknown; icon: unknown; text: string; buttons: unknown[]; input: boolean }
+
+/**
+ * 描いた木から、欄ごとの名前と行を上からの順に返す。畳める欄の名前には件数が付く。
+ * 行の buttons は、行の右に並ぶ星と鉛筆のアイコン、input は中に名前の入力欄があるか
+ */
+function sectionsOf(view: { tree(): unknown }): { name: string; node: Node; rows: DrawnRow[] }[] {
+  const textOf = (node: Node | string): string[] => (typeof node === 'string' ? [node] : (node.children ?? []).flatMap(textOf))
+  return ((view.tree() as Node).children ?? []).flatMap((node) => {
+    const rows: DrawnRow[] = []
+    const walk = (n: Node | string): void => {
+      if (typeof n === 'string') return
+      if (n.type === 'ListItem') rows.push({ title: n.props?.title, icon: n.props?.icon, text: textOf(n).join(' '), buttons: [], input: false })
+      const row = rows.at(-1)
+      if (row && n.type === 'IconButton' && n.props?.icon !== 'close') row.buttons.push(n.props?.icon)
+      if (row && n.type === 'Input') row.input = true
+      n.children?.forEach(walk)
+    }
+    walk(node)
+    if (typeof node === 'string' || rows.length === 0) return []
+    return [{ name: String(node.props?.title ?? textOf(node)[0]), node, rows }]
+  })
+}
+
+/** 欄の名前と、その中の行の題名 */
+const layout = (view: View) => sectionsOf(view).map((s) => [s.name, ...s.rows.map((r) => r.title)])
+/** 欄の中の行。欄か行がなければ失敗にする */
+function rowIn(view: View, section: string, title: string): DrawnRow {
+  const found = sectionsOf(view).find((s) => s.name === section)?.rows.find((r) => r.title === title)
+  if (!found) throw new Error(`「${section}」に「${title}」がない`)
+  return found
+}
+
+/** すべての欄が出る一覧。どの状態にも、印を付けるものと付けないものがある */
+const everyState = () => [
+  task2('n1', '聞いている', 'push してよいですか？'),
+  task('n2', '許可待ち', 'waiting'),
+  task('w1', '作業A', 'working'),
+  task('w2', '作業B', 'working'),
+  task('r1', '休みA', 'done'),
+  task('r2', '休みB', 'done'),
+  oldTask('o1', '昔A'),
+  oldTask('o2', '昔B')
+]
+
+test('印の付いたセッションは「ブックマーク」に付けた順に並べ、返事が要るものだけ「返事が要る」にも出す', async () => {
+  const persisted = { bookmarks: [mark('o1'), mark('n1'), mark('w1'), mark('r1')], oldOpen: true }
+  const { view, refreshWith } = await mountRename(everyState(), undefined, { persisted })
+  try {
+    const BOOKMARKS = ['ブックマーク', '昔A', '聞いている', '作業A', '休みA']
+    const sorted = layout(view).map(([name, ...titles]) => (name === '返事が要る' ? [name, ...titles.sort()] : [name, ...titles]))
+    assert.deepEqual(sorted, [
+      ['返事が要る', ...['聞いている', '許可待ち'].sort()],
+      ['作業中', '作業B'],
+      BOOKMARKS,
+      ['待機中 1 件', '休みB'],
+      ['待機中（1日より前） 1 件', '昔B']
+    ])
+    // 2 か所に出ても 1 件と数える
+    assert.ok(has(view, '8 件のセッション'))
+
+    // 左のアイコンは今の状態
+    assert.deepEqual(sectionsOf(view)[2].rows.map((r) => r.icon), ['pause', 'bell', 'activity', 'pause'])
+    // 質問の文は「返事が要る」にだけ出し、経過時間はどちらにも出す
+    assert.ok(rowIn(view, '返事が要る', '聞いている').text.includes('「push してよいですか？」'))
+    assert.ok(!JSON.stringify(sectionsOf(view)[2].node).includes('push してよいですか？'))
+    assert.ok(JSON.stringify(sectionsOf(view)[2].node).includes('RelativeTime'))
+
+    // 状態が変わっても、「ブックマーク」の中の位置は変わらない。「作業中」がなくなっても、残りの順は同じ
+    await refreshWith([
+      task('w1', '作業A', 'done'),
+      task('r1', '休みA', 'waiting'),
+      task('n1', '聞いている', 'working'),
+      oldTask('o2', '昔B'),
+      task('o1', '昔A', 'done'),
+      task('r2', '休みB', 'done')
+    ])
+    assert.deepEqual(layout(view), [['返事が要る', '休みA'], BOOKMARKS, ['待機中 1 件', '休みB'], ['待機中（1日より前） 1 件', '昔B']])
+    assert.deepEqual(sectionsOf(view)[1].rows.map((r) => r.icon), ['pause', 'activity', 'pause', 'bell'])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('件数は、「作業中」は青い丸の画像と数字、「返事が要る」と「ブックマーク」は Badge、待機中は見出しの文字で出す', async () => {
+  const { view } = await mountRename(everyState(), undefined, { persisted: { bookmarks: [mark('r1')] } })
+  try {
+    const all = (node: Node | string, type: string): Node[] =>
+      typeof node === 'string' ? [] : [...(node.type === type ? [node] : []), ...(node.children ?? []).flatMap((c) => all(c, type))]
+    const badges = (node: Node) => all(node, 'Badge').map((b) => [b.props?.tone, b.children])
+    const heading = (node: Node) => all(node, 'Text')[0].props?.tone
+    const [needs, working, bookmarked, recent, old] = sectionsOf(view)
+
+    assert.equal(heading(needs.node), 'warning')
+    assert.deepEqual(badges(needs.node), [['warning', ['2']]])
+    // 見出しの文字は「作業中」と同じ色で、件数の Badge だけ緑
+    assert.equal(heading(bookmarked.node), 'accent')
+    assert.deepEqual(badges(bookmarked.node), [['success', ['1']]])
+
+    assert.equal(heading(working.node), 'accent')
+    assert.deepEqual(badges(working.node), [])
+    assert.deepEqual(all(working.node, 'Image').map((n) => n.props), [{ src: 'assets/dot-blue.png', alt: '', size: 'full' }])
+    const pill = all(working.node, 'Box').find((n) => n.props?.radius === 'full')
+    assert.ok(pill)
+    assert.equal(all(pill, 'Image').length, 1)
+    assert.deepEqual(all(pill, 'Text').map((n) => [n.props?.size, n.props?.weight, n.children]), [['xs', 'medium', ['2']]])
+
+    assert.deepEqual([recent.node.type, recent.name], ['Collapsible', '待機中 1 件'])
+    assert.deepEqual([old.node.type, old.name], ['Collapsible', '待機中（1日より前） 2 件'])
+    for (const { node } of [recent, old]) assert.deepEqual(badges(node), [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('一覧に当たる印がないか、保存された値が壊れていれば、「ブックマーク」の欄を出さない', async () => {
+  for (const bookmarks of [[], [mark('gone', 's1')], null, 'x', 5, { terminalId: 't1' }, [null, { terminalId: 1 }]]) {
+    const { view } = await mountRename([task('t1', '直す', 'working')], undefined, { persisted: { bookmarks } })
+    try {
+      assert.deepEqual(layout(view), [['作業中', '直す']], JSON.stringify(bookmarks))
+      // 読んだだけでは保存し直さない
+      assert.deepEqual(view.persisted.plugin.bookmarks, bookmarks)
+      assert.deepEqual(view.errors, [])
+    } finally {
+      await view.unmount()
+    }
+  }
+})
+
+test('保存された値が壊れていても、星を押せば整えた形で保存する', async () => {
+  const { view } = await mountRename([task('t1', '直す', 'working')], undefined, { persisted: { bookmarks: 'x' } })
+  try {
+    await view.press(row('直す'))
+    await view.press(addStar('直す'))
+    assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t1')])
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('星は最後に押した行にだけ、鉛筆の左に出る。ターミナルのない行には出ず、名前を変えられない行には星だけ出る', async () => {
+  const { view } = await mountRename([
+    task('t1', '直す', 'working'),
+    task('t2', 'ほか', 'waiting'),
+    { ...task('t3', '頼んだ作業', 'working'), renamable: false },
+    { ...task('t4', 'ターミナルなし', 'done'), terminalId: null, renamable: false }
+  ])
+  try {
+    assert.deepEqual(stars(view), [])
+    await view.press(row('直す'))
+    assert.deepEqual(stars(view), ['「直す」をブックマークする'])
+    assert.deepEqual(rowIn(view, '作業中', '直す').buttons, ['star', 'edit'])
+    const star = view.find(addStar('直す'))
+    assert.deepEqual([star?.props.variant, star?.props.tone, star?.props.size, star?.props.tooltip], ['ghost', undefined, 'xs', 'ブックマークする'])
+
+    await view.press(row('ほか'))
+    assert.deepEqual(stars(view), ['「ほか」をブックマークする'])
+    await view.press(row('頼んだ作業'))
+    assert.deepEqual(rowIn(view, '作業中', '頼んだ作業').buttons, ['star'])
+    assert.equal(stars(view).length, 1)
+    await view.press(row('ターミナルなし'))
+    assert.deepEqual(stars(view), [])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('星を押すとその場で印を保存して「ブックマーク」の末尾へ移し、もう一度押すと外して状態の欄へ戻す。タブへは移らない', async () => {
+  const { view, state } = await mountRename(
+    [{ ...task('t1', '直す', 'working'), sessionId: 's1' }, task('t2', 'ほか', 'working'), task('t3', '前から', 'done')],
+    undefined,
+    { persisted: { bookmarks: [mark('t3')] } }
+  )
+  try {
+    await view.press(row('直す'))
+    const [focused, lists] = [state.focused.length, state.lists]
+    await view.press(addStar('直す'))
+    assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t3'), mark('t1', 's1')])
+    assert.deepEqual(layout(view), [['作業中', 'ほか'], ['ブックマーク', '前から', '直す']])
+    // 移った先の行に星と鉛筆が出る
+    assert.deepEqual(rowIn(view, 'ブックマーク', '直す').buttons, ['star', 'edit'])
+    const star = view.find(removeStar('直す'))
+    assert.deepEqual([star?.props.variant, star?.props.tone, star?.props.size, star?.props.tooltip], ['ghost', 'success', 'xs', 'ブックマークを外す'])
+
+    await view.press(removeStar('直す'))
+    assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t3')])
+    assert.ok(rowIn(view, '作業中', '直す'))
+    assert.deepEqual(layout(view)[1], ['ブックマーク', '前から'])
+    assert.deepEqual(rowIn(view, '作業中', '直す').buttons, ['star', 'edit'])
+    assert.deepEqual([state.focused.length, state.lists], [focused, lists])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('英語の表示では、ブックマークの欄と星の名前も英語にする', async () => {
+  const { view } = await mountRename([task('t1', 'Fix login', 'working')], undefined, { locale: 'en-US' })
+  try {
+    await view.press(row('Fix login'))
+    const add = { type: 'IconButton', label: 'Bookmark “Fix login”' }
+    assert.equal(view.find(add)?.props.tooltip, 'Bookmark session')
+    await view.press(add)
+    assert.deepEqual(layout(view), [['Bookmarks', 'Fix login']])
+    assert.equal(view.find({ type: 'IconButton', label: 'Remove bookmark from “Fix login”' })?.props.tooltip, 'Remove bookmark')
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('2 か所に出ているとき、星と鉛筆と入力欄は、押した場所の行にだけ出る', async () => {
+  const { view, state } = await mountRename([task('t1', '直す', 'waiting')], undefined, { persisted: { bookmarks: [mark('t1')] } })
+  const buttons = () => ['返事が要る', 'ブックマーク'].map((name) => rowIn(view, name, '直す').buttons)
+  const inputs = () => ['返事が要る', 'ブックマーク'].map((name) => rowIn(view, name, '直す').input)
+  try {
+    // 行は上からの順に見つかるので、0 が「返事が要る」、1 が「ブックマーク」
+    const pressRow = (i: number) => view.press(view.findAll(row('直す'))[i])
+    await pressRow(0)
+    assert.deepEqual(buttons(), [['star', 'edit'], []])
+    await pressRow(1)
+    assert.deepEqual(buttons(), [[], ['star', 'edit']])
+
+    await view.press(pencil('直す'))
+    assert.deepEqual(inputs(), [false, true])
+    // 編集中は、どちらの場所にも星と鉛筆を出さない。もう一方の行はふつうの行のままで、押せば移る
+    assert.deepEqual(buttons(), [[], []])
+    const before = state.focused.length
+    await pressRow(0)
+    assert.equal(state.focused.length, before + 1)
+    assert.deepEqual(buttons(), [[], []])
+    assert.deepEqual(inputs(), [false, true])
+    // 編集をやめると、最後に押した行に出る
+    await view.press(CANCEL)
+    assert.deepEqual(buttons(), [['star', 'edit'], []])
+
+    // 「返事が要る」の行から編集すると、入力欄もそちらに出て、保存できる
+    await view.press(pencil('直す'))
+    assert.deepEqual(inputs(), [true, false])
+    await view.type(NAME, '新しい名前', { replace: true, submit: true })
+    await view.settled()
+    assert.deepEqual(state.renames, [{ terminalId: 't1', title: '新しい名前' }])
+    assert.equal(view.find(NAME), null)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('編集中に名前を変えられなくなっても、編集が終わるまで星は出さない', async () => {
+  const { view, refreshWith } = await mountRename([task('t1', '直す', 'working')])
+  const drawn = () => rowIn(view, '作業中', '直す')
+  try {
+    await edit(view, '直す')
+    assert.deepEqual([drawn().input, drawn().buttons], [true, []])
+    // 入力欄は隠れるが、編集は続いているので、星も鉛筆も出さない
+    await refreshWith([{ ...task('t1', '直す', 'working'), renamable: false }])
+    assert.deepEqual([drawn().input, drawn().buttons], [false, []])
+    assert.deepEqual(stars(view), [])
+    // 名前を変えられるように戻ると入力欄が戻り、やめると星と鉛筆が出る
+    await refreshWith([task('t1', '直す', 'working')])
+    assert.deepEqual([drawn().input, drawn().buttons], [true, []])
+    await view.press(CANCEL)
+    assert.deepEqual([drawn().input, drawn().buttons], [false, ['star', 'edit']])
+    assert.deepEqual(stars(view), ['「直す」をブックマークする'])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('「作業中」で星を付けたセッションが返事待ちになっても、星は「ブックマーク」の行に残る', async () => {
+  const { view, refreshWith } = await mountRename([task('t1', '直す', 'working')])
+  try {
+    await view.press(row('直す'))
+    await view.press(addStar('直す'))
+    await refreshWith([task('t1', '直す', 'waiting')])
+    assert.deepEqual(rowIn(view, '返事が要る', '直す').buttons, [])
+    assert.deepEqual(rowIn(view, 'ブックマーク', '直す').buttons, ['star', 'edit'])
+    // 外すと、残ったほうの行に出る
+    await view.press(removeStar('直す'))
+    assert.deepEqual(layout(view), [['返事が要る', '直す']])
+    assert.deepEqual(rowIn(view, '返事が要る', '直す').buttons, ['star', 'edit'])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('「返事が要る」の行で星を付けると、星と鉛筆はその行に残り、「ブックマーク」にも行が出る', async () => {
+  const { view, refreshWith } = await mountRename([task('t1', '直す', 'waiting')])
+  try {
+    await view.press(row('直す'))
+    await view.press(addStar('直す'))
+    assert.deepEqual(layout(view), [['返事が要る', '直す'], ['ブックマーク', '直す']])
+    assert.deepEqual(rowIn(view, '返事が要る', '直す').buttons, ['star', 'edit'])
+    assert.deepEqual(rowIn(view, 'ブックマーク', '直す').buttons, [])
+    assert.deepEqual(stars(view), ['「直す」のブックマークを外す'])
+    // 返事が要らなくなったら、出ているほうの行に出る
+    await refreshWith([task('t1', '直す', 'working')])
+    assert.deepEqual(layout(view), [['ブックマーク', '直す']])
+    assert.deepEqual(rowIn(view, 'ブックマーク', '直す').buttons, ['star', 'edit'])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('ほかのセッションの名前を保存している間も、星は押せる', async () => {
+  let resolve: () => void = () => {}
+  const other = task('t2', 'ほか', 'working')
+  const { view } = await mountRename([task('t1', '直す', 'working'), other], () => new Promise((r) => (resolve = () => r({ title: '新しい名前' }))))
+  try {
+    await edit(view, '直す')
+    await view.press(row('ほか'))
+    const typing = view.type(NAME, '新しい名前', { replace: true, submit: true })
+    await waitFor(() => has(view, '保存しています'), '保存中の表示')
+    assert.equal(view.find(pencil('ほか'))?.disabled, true)
+    assert.equal(view.find(addStar('ほか'))?.disabled, false)
+    // 保存が終わるまで view.press は始まらないので、直接呼ぶ
+    panel.toggleBookmark(other)
+    // 直接呼んだ変更は、settled を呼ぶと描かれる。保存が終わるまで解けないので、ここでは待たない
+    const settled = view.settled()
+    await waitFor(() => view.find(removeStar('ほか')) !== null, '星の付いた表示')
+    await waitFor(() => view.persisted.plugin.bookmarks !== undefined, '印の保存')
+    assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t2')])
+    assert.deepEqual(layout(view), [['作業中', '直す'], ['ブックマーク', 'ほか']])
+    // まだ保存中
+    assert.ok(has(view, '保存しています'))
+    assert.equal(rowIn(view, '作業中', '直す').input, true)
+    resolve()
+    await within(2000, Promise.all([typing, settled]), '名前の保存')
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('待機中（1日より前）のセッションの星を外すと畳んだ欄へ戻り、覚えている開閉は変わらない', async () => {
+  const { view } = await mountRename([oldTask('t1', '昔の作業')], undefined, { persisted: { bookmarks: [mark('t1')], oldOpen: false } })
+  const old = { type: 'Collapsible', label: '待機中（1日より前） 1 件' }
+  try {
+    await view.press(row('昔の作業'))
+    await view.press(removeStar('昔の作業'))
+    assert.equal(view.find(old)?.props.open, false)
+    assert.equal(view.find(row('昔の作業')), null)
+    assert.equal(view.persisted.plugin.oldOpen, false)
+    // 開けば、その行に星と鉛筆が出ている
+    await view.toggle(old)
+    assert.ok(view.find(addStar('昔の作業')))
+    assert.ok(view.find(pencil('昔の作業')))
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('取り直しでセッションが見当たらなくても印は残り、次に現れたら「ブックマーク」に出る', async () => {
+  const listed = [task('t1', '直す', 'working')]
+  for (const failedWorkspaces of [0, 1]) {
+    const { view, state, refreshWith } = await mountRename(listed, undefined, { persisted: { bookmarks: [mark('t1', 's1')] } })
+    try {
+      state.answer = { failedWorkspaces }
+      await refreshWith([])
+      assert.deepEqual(layout(view), [])
+      assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t1', 's1')])
+      await refreshWith(listed)
+      assert.deepEqual(layout(view), [['ブックマーク', '直す']], String(failedWorkspaces))
+    } finally {
+      await view.unmount()
+    }
+  }
+})
+
+test('欠けのある取り直しでは印は別のターミナルへ移らず、次の欠けのない取り直しで移る', async () => {
+  const reopened = [{ ...task('t2', '直す', 'working'), sessionId: 's1' }]
+  for (const answer of [{ truncated: true }, { failedWorkspaces: 1 }]) {
+    const { view, state, refreshWith } = await mountRename([{ ...task('t1', '直す', 'working'), sessionId: 's1' }], undefined, {
+      persisted: { bookmarks: [mark('t1')] }
+    })
+    try {
+      // 印の sessionId は、一覧を取り直したときに新しくなる
+      assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t1', 's1')])
+      state.answer = answer
+      await refreshWith(reopened)
+      assert.deepEqual(layout(view), [['作業中', '直す']], JSON.stringify(answer))
+      assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t1', 's1')])
+      state.answer = {}
+      await refreshWith(reopened)
+      assert.deepEqual(layout(view), [['ブックマーク', '直す']])
+      assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t2', 's1')])
+    } finally {
+      await view.unmount()
+    }
+  }
+})
+
+test('一覧の取り直しに失敗したら、保存された印は変わらない', async () => {
+  let listed = [{ ...task('t1', '直す', 'working'), sessionId: 's1' }]
+  let fail = false
+  const host = mockHost({
+    requests: {
+      'tasks.list': () => {
+        if (fail) throw new Error('読めません')
+        return { tasks: listed, agents: [CLAUDE], failedWorkspaces: 0 }
+      }
+    }
+  })
+  // gone は一覧にない印
+  const marks = [mark('gone', 's9'), mark('t1', 's1')]
+  const view = await mount(panel, { host, locale: 'ja', persisted: { plugin: { bookmarks: marks } } })
+  try {
+    assert.deepEqual(view.persisted.plugin.bookmarks, marks)
+
+    // 成功すれば印が t2 へ移る一覧にしてから、失敗させる
+    listed = [{ ...task('t2', '直す', 'working'), sessionId: 's1' }]
+    fail = true
+    await panel.refresh()
+    await view.settled()
+    assert.ok(has(view, '読めません'))
+    assert.deepEqual(view.persisted.plugin.bookmarks, marks)
+    assert.deepEqual(layout(view), [['ブックマーク', '直す']])
+
+    fail = false
+    await panel.refresh()
+    await view.settled()
+    assert.deepEqual(view.persisted.plugin.bookmarks, [mark('gone', 's9'), mark('t2', 's1')])
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('パネルを閉じても印は残り、星はどの行にも出なくなる', async () => {
+  const { view } = await mountRename([task('t1', '直す', 'working')])
+  const { cleanup, subscriptions } = setupOnly()
+  try {
+    await view.press(row('直す'))
+    await view.press(addStar('直す'))
+    cleanup()
+    await view.settled()
+    assert.deepEqual(stars(view), [])
+    assert.deepEqual(layout(view), [['ブックマーク', '直す']])
+    assert.deepEqual(view.persisted.plugin.bookmarks, [mark('t1')])
+  } finally {
+    subscriptions.forEach((s) => s.dispose())
     await view.unmount()
   }
 })

@@ -118,6 +118,17 @@ test('ワークスペースをまたいで、対応するエージェントの�
   await worker.deactivate()
 })
 
+test('ワークスペースの一覧が打ち切られたときだけ、答えに truncated を付ける', async () => {
+  for (const truncated of [true, false]) {
+    const host = mockHost({ results: { 'workspace.list': { workspaces: [ws('w1', 'A')], truncated }, 'agents.list': { agents: [] } } })
+    const worker = await mountWorker(main, { host })
+    const answer = await worker.request('tasks.list')
+    assert.deepEqual(answer, { tasks: [], agents: registeredAgents, failedWorkspaces: 0, ...(truncated ? { truncated: true } : {}) })
+    assert.equal('truncated' in answer, truncated)
+    await worker.deactivate()
+  }
+})
+
 test('ワーカーの起動時に調べるパネルの key は、差し替えた orca コマンドに聞く', async () => {
   const worker = await mountWorker(main, { host: mockHost({ results: startTargetsResults }) })
   // key の調べは裏で進むので、依頼を 1 つ済ませてから見る

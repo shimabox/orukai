@@ -11,6 +11,7 @@ const en = {
   // 欄の名前
   groupNeeds: 'Needs reply',
   groupWorking: 'Working',
+  groupBookmarks: 'Bookmarks',
   groupRecent: 'Idle',
   groupOld: 'Idle (over 1 day)',
   /** 畳んだ欄の見出しに付ける件数 */
@@ -28,6 +29,11 @@ const en = {
   question: (q: string) => `“${q}”`,
   blocked: 'Waiting for a permission prompt',
   focusFailed: (detail: string) => `Couldn't switch to the tab: ${detail}`,
+  // ブックマーク
+  bookmarkAdd: (title: string) => `Bookmark “${title}”`,
+  bookmarkRemove: (title: string) => `Remove bookmark from “${title}”`,
+  bookmarkAddTooltip: 'Bookmark session',
+  bookmarkRemoveTooltip: 'Remove bookmark',
   // 名前を変える
   renameHint: 'Press Enter to save. Save empty to clear the name.',
   renameEdit: (title: string) => `Rename “${title}”`,
@@ -71,6 +77,7 @@ export type Messages = typeof en
 const ja: Messages = {
   groupNeeds: '返事が要る',
   groupWorking: '作業中',
+  groupBookmarks: 'ブックマーク',
   groupRecent: '待機中',
   groupOld: '待機中（1日より前）',
   groupCount: (label, n) => `${label} ${n} 件`,
@@ -85,6 +92,10 @@ const ja: Messages = {
   question: (q) => `「${q}」`,
   blocked: '許可などの確認で止まっています',
   focusFailed: (detail) => `タブへ移れませんでした: ${detail}`,
+  bookmarkAdd: (title) => `「${title}」をブックマークする`,
+  bookmarkRemove: (title) => `「${title}」のブックマークを外す`,
+  bookmarkAddTooltip: 'ブックマークする',
+  bookmarkRemoveTooltip: 'ブックマークを外す',
   renameHint: 'Enterで保存、空なら名前を消します',
   renameEdit: (title) => `「${title}」のセッション名を変える`,
   renameTooltip: 'セッション名を変える',

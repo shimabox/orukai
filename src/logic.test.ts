@@ -1,6 +1,17 @@
 // Orca に依存しない判定のテスト。CI では Orca なしの素の Node で流す（npm test）
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import {
+  addBookmark,
+  BOOKMARK_MAX,
+  isBookmarked,
+  parseBookmarks,
+  placeOf,
+  reconcileBookmarks,
+  removeBookmark,
+  splitBookmarked,
+  type Bookmark
+} from './bookmarks'
 import { findQuestion } from './question'
 import { dictionaryKeys, messages, resolveLocale } from './i18n'
 import { findPluginKey, openOwnPanel } from './open-panel'
@@ -1060,4 +1071,144 @@ test('重ねずに出した要求の応答は、いちばん新しいとする�
     () => assert.ok(false, 'reject するはず'),
     (error: unknown) => assert.equal((error as Error).message, 'boom')
   )
+})
+
+/** ブックマークの印 */
+const mark = (terminalId: string, sessionId: string | null = null): Bookmark => ({ terminalId, sessionId })
+/** 印の決まりに要る分だけのセッション */
+const session = (terminalId: string | null, sessionId: string | null = null, stateStartedAt = 0) => ({ terminalId, sessionId, stateStartedAt })
+const COMPLETE = { complete: true }
+const PARTIAL = { complete: false }
+
+test('保存された印が配列でなければ 0 件とみなし、例外を投げない', () => {
+  for (const raw of [null, undefined, 'x', 1, true, {}, { terminalId: 't1', sessionId: null }]) assert.deepEqual(parseBookmarks(raw), [], String(raw))
+})
+
+test('保存された印は、形の違うものを捨て、sessionId の形が違えば null にし、同じターミナルは先のものだけ残す', () => {
+  const broken = [null, undefined, 't0', 0, [], {}, { sessionId: 's' }, { terminalId: '' }, { terminalId: 1 }, { terminalId: null, sessionId: 's' }]
+  assert.deepEqual(parseBookmarks(broken), [])
+  assert.deepEqual(
+    parseBookmarks([
+      ...broken,
+      // 知らない項目は残さない
+      { terminalId: 't1', sessionId: 's1', title: '題名' },
+      { terminalId: 't2', sessionId: 5 },
+      { terminalId: 't3', sessionId: '' },
+      { terminalId: 't4' },
+      { terminalId: 't1', sessionId: 's9' }
+    ]),
+    [mark('t1', 's1'), mark('t2'), mark('t3'), mark('t4')]
+  )
+})
+
+test('印は末尾に付き、外すとほかの順は変わらない。ターミナルのないセッションには付かない', () => {
+  const sessions = [session('t1', 's1'), session('t2'), session('t3', 's3')]
+  let marks: Bookmark[] = []
+  for (const s of [sessions[2], sessions[0], sessions[1]]) marks = addBookmark(marks, s, sessions)
+  assert.deepEqual(marks, [mark('t3', 's3'), mark('t1', 's1'), mark('t2')])
+  // もう付いていれば変わらない
+  assert.equal(addBookmark(marks, sessions[0], sessions), marks)
+  assert.deepEqual(removeBookmark(marks, sessions[0], sessions), [mark('t3', 's3'), mark('t2')])
+  assert.equal(addBookmark(marks, session(null, 's4'), sessions), marks)
+  assert.equal(isBookmarked(marks, session(null, 's1')), false)
+})
+
+test('印が上限に達していたら、一覧にない印を先頭から捨てて足す。一覧にある印は上限を超えても捨てない', () => {
+  assert.equal(BOOKMARK_MAX, 200)
+  const full = Array.from({ length: BOOKMARK_MAX }, (_, i) => mark(`t${i}`))
+  const added = session('new', 's')
+  // t0 は一覧にあるので残し、一覧にない印のうち先頭の t1 だけを捨てる
+  const next = addBookmark(full, added, [session('t0'), added])
+  assert.deepEqual(next, [full[0], ...full.slice(2), mark('new', 's')])
+  // 1 件少なければ捨てない
+  assert.equal(addBookmark(full.slice(1), added, [added]).length, BOOKMARK_MAX)
+  const listed = [...full.map((b) => session(b.terminalId)), added]
+  assert.deepEqual(addBookmark(full, added, listed), [...full, mark('new', 's')])
+})
+
+test('印を外すと、同じ sessionId で一覧に行のない印も消え、突き合わせても戻らない', () => {
+  const b = session('B', 's1')
+  const left = removeBookmark([mark('A', 's1'), mark('C', 's2'), mark('B', 's1')], b, [b])
+  assert.deepEqual(left, [mark('C', 's2')])
+  assert.equal(reconcileBookmarks(left, [b], COMPLETE), left)
+  // セッションの sessionId がまだ分からなくても、外す印の sessionId で見つける
+  const unknown = session('B')
+  assert.deepEqual(removeBookmark([mark('A', 's1'), mark('B', 's1')], unknown, [unknown]), [])
+  // sessionId が null どうしは、同じセッションとみなさない
+  assert.deepEqual(removeBookmark([mark('A'), mark('B')], unknown, [unknown]), [mark('A')])
+})
+
+test('印を外しても、一覧に行のある別のターミナルの印は、同じ sessionId でも残る', () => {
+  const [a, b] = [session('A', 's1'), session('B', 's1')]
+  assert.deepEqual(removeBookmark([mark('A', 's1'), mark('B', 's1')], b, [a, b]), [mark('A', 's1')])
+})
+
+test('同じターミナルで sessionId が変わったら印の sessionId を新しくし、null では上書きしない', () => {
+  const marks = [mark('t1', 's1'), mark('t2')]
+  for (const options of [COMPLETE, PARTIAL]) {
+    assert.deepEqual(reconcileBookmarks(marks, [session('t1', 's9'), session('t2', 's2')], options), [mark('t1', 's9'), mark('t2', 's2')])
+    assert.equal(reconcileBookmarks(marks, [session('t1'), session('t2')], options), marks)
+  }
+})
+
+test('ターミナルが見当たらなければ、同じ sessionId のセッションへ位置を変えずに引っ越す', () => {
+  const marks = [mark('t0'), mark('old', 's1'), mark('t2')]
+  assert.deepEqual(reconcileBookmarks(marks, [session('new', 's1'), session('t2'), session(null, 's1', 9)], COMPLETE), [
+    mark('t0'),
+    mark('new', 's1'),
+    mark('t2')
+  ])
+  // 元のターミナルの行があれば、同じ sessionId の別の行へは移らない
+  const both = [mark('A', 's1')]
+  assert.equal(reconcileBookmarks(both, [session('B', 's1', 9), session('A', 's1', 1)], COMPLETE), both)
+  assert.equal(reconcileBookmarks(both, [session('B', 's1', 9), session('A', null, 1)], COMPLETE), both)
+})
+
+test('引っ越し先の候補が 2 つなら、状態の変わった時刻の新しいほう、同じならターミナルの id の小さいほうを選ぶ', () => {
+  const marks = [mark('old', 's1')]
+  const moved = (...sessions: ReturnType<typeof session>[]) => reconcileBookmarks(marks, sessions, COMPLETE)[0].terminalId
+  assert.equal(moved(session('a', 's1', 1), session('b', 's1', 2)), 'b')
+  assert.equal(moved(session('b', 's1', 2), session('a', 's1', 1)), 'b')
+  assert.equal(moved(session('b', 's1', 1), session('a', 's1', 1)), 'a')
+  assert.equal(moved(session('a', 's1', 1), session('b', 's1', 1)), 'a')
+})
+
+test('ほかの印が当たっている行へは引っ越さず、2 つの印が同じ行を取り合わない', () => {
+  // B の行には、あとに並ぶ印がターミナルで当たっている
+  const taken = [mark('A', 's1'), mark('B', 's1')]
+  assert.equal(reconcileBookmarks(taken, [session('B', 's1')], COMPLETE), taken)
+  // どちらも当たる行がなければ、先の印だけが引っ越す
+  assert.deepEqual(reconcileBookmarks([mark('A', 's1'), mark('B', 's1')], [session('C', 's1')], COMPLETE), [mark('C', 's1'), mark('B', 's1')])
+})
+
+test('読み取りに欠けがあれば引っ越さない。見当たらない印は、欠けの有無にかかわらず残る', () => {
+  const marks = [mark('old', 's1'), mark('gone', 's2'), mark('unknown')]
+  assert.equal(reconcileBookmarks(marks, [session('new', 's1')], PARTIAL), marks)
+  for (const options of [COMPLETE, PARTIAL]) {
+    assert.equal(reconcileBookmarks(marks, [], options), marks)
+    assert.equal(reconcileBookmarks(marks, [session('other', 's9'), session('none')], options), marks)
+  }
+})
+
+test('印の付いたセッションを印の順に、残りを元の順に分ける', () => {
+  const [a, b, c, none] = [session('a'), session('b'), session('c'), session(null)]
+  assert.deepEqual(splitBookmarked([mark('c'), mark('gone'), mark('a')], [a, none, b, c]), { marked: [c, a], rest: [none, b] })
+  assert.deepEqual(splitBookmarked([], [a, b]), { marked: [], rest: [a, b] })
+})
+
+test('星と鉛筆は、覚えた場所にその行が出ていればそこ、出ていなければ出ているほうに出す', () => {
+  // [覚えた場所, 印があるか, 返事が要るか, 出す場所]
+  const cases = [
+    ['status', false, false, 'status'],
+    ['status', false, true, 'status'],
+    ['status', true, false, 'bookmark'],
+    ['status', true, true, 'status'],
+    ['bookmark', false, false, 'status'],
+    ['bookmark', false, true, 'status'],
+    ['bookmark', true, false, 'bookmark'],
+    ['bookmark', true, true, 'bookmark']
+  ] as const
+  for (const [remembered, marked, needs, shown] of cases) {
+    assert.equal(placeOf(remembered, marked, needs), shown, `${remembered} ${marked} ${needs}`)
+  }
 })

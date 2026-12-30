@@ -1,5 +1,5 @@
 // すべてのワークスペースのエージェントのセッションを状態ごとに並べ、押すとそのセッションのタブへ移る。
-// 最後に押した行の右端に出る鉛筆を押すと、その場でセッション名を変えられる。
+// 最後に押した行の右端には、星（ブックマークの付け外し）と鉛筆（その場でセッション名を変える）が出る。
 import {
   atom,
   env,
@@ -9,6 +9,7 @@ import {
   Collapsible,
   EmptyState,
   IconButton,
+  Image,
   Input,
   List,
   ListItem,
@@ -22,9 +23,21 @@ import {
   Stack,
   Text,
   type IconName,
+  type OrcaNode,
   type PanelContext,
   type Tone
 } from 'orca'
+import {
+  addBookmark,
+  isBookmarked,
+  parseBookmarks,
+  placeOf,
+  reconcileBookmarks,
+  removeBookmark,
+  splitBookmarked,
+  type Bookmark,
+  type Place
+} from './bookmarks'
 import { messages, resolveLocale, type Messages } from './i18n'
 import { needsReply, normalizeTitle, RENAME_TITLE_MAX, type AgentInfo, type Task } from './protocol'
 import { loadTargets, StartForm } from './start'
@@ -47,22 +60,31 @@ const recentOpen = atom('recentOpen', true, { persist: 'plugin' })
 /** 畳める欄と、開いているかを覚える入れ物 */
 const COLLAPSIBLE = { recent: recentOpen, old: oldOpen } as const
 
+/** ブックマークの印。付けた順に並ぶ。保存された値は形が違うことがあるので、直に読まず readBookmarks を通す */
+const bookmarks = atom<Bookmark[]>('bookmarks', [], { persist: 'plugin' })
+
+function readBookmarks(): Bookmark[] {
+  return parseBookmarks(read(bookmarks))
+}
+
 /**
- * 編集中のセッション。original は編集を始めたときの題名、draft は下書き、error は入力欄の下に出す失敗の文。
+ * 編集中のセッション。place は鉛筆を押した場所、original は編集を始めたときの題名、draft は下書き、
+ * error は入力欄の下に出す失敗の文。
  * attempted は、この編集で保存を頼んだことがあるか。一度 true にしたら、編集が終わるまで戻さない。
  * 次の renaming・picked と一緒に、パネルを閉じたら初めに戻す
  */
-const editing = atom<{ key: string; original: string; draft: string; error: string | null; attempted: boolean } | null>(null)
+const editing = atom<{ key: string; place: Place; original: string; draft: string; error: string | null; attempted: boolean } | null>(null)
 /** 名前を保存中か */
 const renaming = atom(false)
 /**
- * 最後に押した行の key。鉛筆はこの行にだけ出す。すべての行に並べると一覧が読みにくく、部品にはマウスが載ったことを
- * 知る仕組みもないため。セッションが一覧から消えても残し、戻ったら鉛筆も戻す
+ * 最後に押した行の key と、押した場所。星と鉛筆はこの行にだけ出す。すべての行に並べると一覧が読みにくく、部品には
+ * マウスが載ったことを知る仕組みもないため。セッションが一覧から消えても残し、戻ったら星と鉛筆も戻す
  */
-const picked = atom<string | null>(null)
+const picked = atom<{ key: string; place: Place } | null>(null)
 /** 保存の番号。パネルを閉じるときに進め、閉じる前に始めた保存が、開き直したあとの編集を閉じないようにする */
 let saveNumber = 0
 
+/** 状態の欄。「ブックマーク」に入るかはセッションだけでなく印で決まるので、ここには並べない */
 type Group = { id: string; label: keyof Pick<Messages, 'groupNeeds' | 'groupWorking' | 'groupRecent' | 'groupOld'>; match: (task: Task, now: number) => boolean; tone: Tone; icon: IconName }
 
 /** 待機中のセッションを「最近」と「それより前」に分ける境目 */
@@ -107,6 +129,9 @@ export async function refresh(): Promise<void> {
     set(tasks, answer.tasks)
     set(agents, answer.agents)
     set(failedWorkspaces, answer.failedWorkspaces)
+    const marks = readBookmarks()
+    const next = reconcileBookmarks(marks, answer.tasks, { complete: answer.failedWorkspaces === 0 && !answer.truncated })
+    if (next !== marks) set(bookmarks, next)
     set(error, null)
   } catch (e) {
     set(error, e instanceof Error ? e.message : String(e))
@@ -129,9 +154,9 @@ function scheduleRefresh(): void {
   timers = REFRESH_DELAYS_MS.map((ms) => setTimeout(() => void refresh(), ms))
 }
 
-/** 行を押したとき。移れたかどうかにかかわらず、鉛筆はこの行に出す */
-async function jump(task: Task): Promise<void> {
-  set(picked, task.key)
+/** 行を押したとき。移れたかどうかにかかわらず、星と鉛筆はこの行に出す */
+async function jump(task: Task, place: Place): Promise<void> {
+  set(picked, { key: task.key, place })
   try {
     await plugin.request('tasks.focus', { terminalId: task.terminalId, workspaceId: task.workspaceId })
   } catch (e) {
@@ -139,12 +164,28 @@ async function jump(task: Task): Promise<void> {
   }
 }
 
-// 次の startEditing・cancelEditing・saveTitle は、テストで保存を待つ間の操作を作るのにも使う
+// 次の toggleBookmark・startEditing・cancelEditing・saveTitle は、テストで保存を待つ間の操作を作るのにも使う
 
-/** 鉛筆を押したとき。ほかのセッションを編集中なら、その下書きは捨てて移る */
-export function startEditing(task: Task): void {
+/** 覚えた場所 remembered から、このセッションの星・鉛筆・入力欄を出す場所を決める */
+function shownPlace(task: Task, remembered: Place): Place {
+  return placeOf(remembered, isBookmarked(readBookmarks(), task), needsReply(task))
+}
+
+/** 星を押したとき。ワーカーには頼まず、その場で印を付け外しする。タブへは移らない */
+export function toggleBookmark(task: Task): void {
+  const marks = readBookmarks()
+  const sessions = read(tasks) ?? []
+  const now = read(picked)
+  const pressed = now?.key === task.key ? shownPlace(task, now.place) : null
+  set(bookmarks, isBookmarked(marks, task) ? removeBookmark(marks, task, sessions) : addBookmark(marks, task, sessions))
+  // 押した行が別の欄へ移ったら、覚えた場所も移った先にする。残ったら、押した場所のままにする
+  if (pressed) set(picked, { key: task.key, place: shownPlace(task, pressed) })
+}
+
+/** 鉛筆を押したとき。place は押した場所。ほかのセッションを編集中なら、その下書きは捨てて移る */
+export function startEditing(task: Task, place: Place = 'status'): void {
   if (read(renaming)) return
-  set(editing, { key: task.key, original: task.title, draft: task.title, error: null, attempted: false })
+  set(editing, { key: task.key, place, original: task.title, draft: task.title, error: null, attempted: false })
 }
 
 /** 「やめる」を押したとき。何も頼まずに閉じる */
@@ -194,7 +235,7 @@ export async function saveTitle(task: Task, draft: string): Promise<void> {
   }
 }
 
-/** この行に入力欄を出すか */
+/** 名前を編集中のセッションか。2 か所に出ているときは、入力欄のないほうの行でも true */
 function isEditing(task: Task): boolean {
   return task.renamable && read(editing)?.key === task.key
 }
@@ -268,13 +309,54 @@ function RenameForm({ task }: { task: Task }) {
   )
 }
 
+/** 押した行の右端に出す星と鉛筆。名前を変えられないセッションには星だけを出す */
+function RowActions({ task, title, place }: { task: Task; title: string; place: Place }) {
+  const marked = isBookmarked(readBookmarks(), task)
+  return (
+    // そのままだと題名より少し上にずれるので、上下に余白を足して高さをそろえる
+    <Box direction="row" gap="xs" paddingY="xs" shrink={false}>
+      <IconButton
+        icon="star"
+        // label は読み上げ用の名前。どのセッションの星か分かるよう題名を入れ、見て分かるツールチップは短くする。
+        // 星のアイコンは 1 種類なので、付いているかは色と名前で見分ける
+        label={marked ? m().bookmarkRemove(title) : m().bookmarkAdd(title)}
+        tooltip={marked ? m().bookmarkRemoveTooltip : m().bookmarkAddTooltip}
+        size="xs"
+        variant="ghost"
+        tone={marked ? 'success' : undefined}
+        onPress={() => toggleBookmark(task)}
+      />
+      {task.renamable ? (
+        <IconButton
+          icon="edit"
+          label={m().renameEdit(title)}
+          tooltip={m().renameTooltip}
+          size="xs"
+          variant="ghost"
+          disabled={read(renaming)}
+          onPress={() => startEditing(task, place)}
+        />
+      ) : null}
+    </Box>
+  )
+}
+
+/** 欄ごとの、行の見せ方。asking は、聞かれている文を出すか */
+type RowStyle = { place: Place; icon: (task: Task) => IconName; asking?: boolean }
+
 /**
- * 1 つのセッションの行と、最後に押した行ならその右端の鉛筆。押せる ListItem の中にはほかの操作を置けず、List の直下に ListItem 以外を置くと
- * Orca が「表示できないレイアウト」として描かない。そのため行ごとに List で包み、鉛筆はその外に並べる
+ * 1 つのセッションの行と、最後に押した行ならその右端の星と鉛筆。押せる ListItem の中にはほかの操作を置けず、List の直下に ListItem 以外を置くと
+ * Orca が「表示できないレイアウト」として描かない。そのため行ごとに List で包み、星と鉛筆はその外に並べる
  */
-function TaskRow({ group, task }: { group: Group; task: Task }) {
+function TaskRow({ task, place, icon, asking }: { task: Task } & RowStyle) {
   const title = task.title || m().untitled
-  const editingThis = isEditing(task)
+  const editingNow = read(editing)
+  const pickedNow = read(picked)
+  // 同じセッションが 2 か所に出ていても、入力欄・星・鉛筆は 1 か所にだけ出す
+  const editingThis = isEditing(task) && editingNow !== null && shownPlace(task, editingNow.place) === place
+  const pickedThis = pickedNow?.key === task.key && shownPlace(task, pickedNow.place) === place
+  // 編集中に名前を変えられなくなって入力欄が出ていない間も、編集と下書きは残っている。星と鉛筆を隠すかは、入力欄の有無でなく、編集中かで決める
+  const editingSession = editingNow?.key === task.key
   return (
     <Row gap="xs" align="start">
       <Box grow>
@@ -282,15 +364,15 @@ function TaskRow({ group, task }: { group: Group; task: Task }) {
           <ListItem
             title={title}
             description={where(task)}
-            icon={group.icon}
+            icon={icon(task)}
             // 編集中は中に入力欄を置くので、押せなくする
-            onPress={editingThis ? undefined : () => jump(task)}
+            onPress={editingThis ? undefined : () => jump(task, place)}
           >
             {editingThis ? (
               <RenameForm task={task} />
             ) : (
               <>
-                {group.id === 'needs' ? (
+                {asking ? (
                   <Text size="xs" tone="warning" truncate>
                     {task.question ? m().question(task.question) : m().blocked}
                   </Text>
@@ -303,54 +385,95 @@ function TaskRow({ group, task }: { group: Group; task: Task }) {
           </ListItem>
         </List>
       </Box>
-      {task.renamable && !editingThis && read(picked) === task.key ? (
-        // そのままだと題名より少し上にずれるので、上下に余白を足して高さをそろえる
-        <Box paddingY="xs" shrink={false}>
-          <IconButton
-            icon="edit"
-            // label は読み上げ用の名前。どのセッションの鉛筆か分かるよう題名を入れ、見て分かるツールチップは短くする
-            label={m().renameEdit(title)}
-            tooltip={m().renameTooltip}
-            size="xs"
-            variant="ghost"
-            disabled={read(renaming)}
-            onPress={() => startEditing(task)}
-          />
-        </Box>
-      ) : null}
+      {/* ターミナルのないセッションは、題名が変わると別のセッションと区別できないので、印も名前も付けられない。
+          編集中に星を押すと行が別の欄へ移り、確定前の文字が消えるので、編集中のセッションにはどちらの場所にも出さない */}
+      {task.terminalId && pickedThis && !editingSession ? <RowActions task={task} title={title} place={place} /> : null}
     </Row>
   )
 }
 
-function TaskList({ group, items }: { group: Group; items: Task[] }) {
+function TaskList({ items, ...style }: { items: Task[] } & RowStyle) {
   return (
     <Stack gap="none">
       {items.map((task) => (
-        <TaskRow key={task.key} group={group} task={task} />
+        <TaskRow key={task.key} task={task} {...style} />
       ))}
     </Stack>
   )
 }
 
-/** 見出し（状態の名前と件数）と一覧。返事が要る欄は枠で囲んで目立たせる */
-function Section({ group, items }: { group: Group; items: Task[] }) {
-  const body = (
+/** 畳めない欄。見出し（名前と件数）と一覧 */
+function Section({ title, tone, count, children }: { title: string; tone: Tone; count: OrcaNode; children?: OrcaNode }) {
+  return (
     <Stack gap="xs">
       <Row gap="xs" align="center">
-        <Text weight="semibold" tone={group.tone}>{m()[group.label]}</Text>
-        <Badge tone={group.tone}>{String(items.length)}</Badge>
+        <Text weight="semibold" tone={tone}>{title}</Text>
+        {count}
       </Row>
-      <TaskList group={group} items={items} />
+      {children}
     </Stack>
   )
-  if (group.id === 'needs') {
-    return (
-      <Box border="warning" radius="md" padding="sm">
-        {body}
+}
+
+/** 青い丸の大きさ（px）。Orca の画面で測った、ほかの欄の Badge の丸と同じ大きさ */
+const DOT_SIZE = 6
+
+/**
+ * 「作業中」の件数。部品の色に青がなく、Badge の中には画像を置けない（置くとパネル全体が描かれない）ので、
+ * 青い丸の画像と数字を並べて Badge と同じ形にする。Image の大きさは xs でも大きすぎるので、Box で決める
+ */
+function WorkingCount({ n }: { n: number }) {
+  return (
+    <Box direction="row" align="center" gap="xs" border radius="full" paddingX="sm">
+      <Box width={DOT_SIZE} height={DOT_SIZE} shrink={false}>
+        <Image src="assets/dot-blue.png" alt="" size="full" />
       </Box>
+      <Text size="xs" weight="medium">{String(n)}</Text>
+    </Box>
+  )
+}
+
+/** 1 つの状態の欄。返事が要る欄は枠で囲んで目立たせ、待機中の欄は畳めるようにする */
+function StatusGroup({ group, items }: { group: Group; items: Task[] }) {
+  const title = m()[group.label]
+  const list = <TaskList items={items} place="status" icon={() => group.icon} asking={group.id === 'needs'} />
+  if (group.id === 'recent' || group.id === 'old') {
+    const openAtom = COLLAPSIBLE[group.id]
+    return (
+      <Collapsible
+        title={m().groupCount(title, items.length)}
+        // 編集中のセッションが畳んだ欄へ移っても、入力欄と失敗の文が隠れないよう、編集の間は開いて見せる。
+        // 覚えている開閉は書き換えないので、編集が終わると元に戻る
+        open={read(openAtom) || items.some(isEditing)}
+        onChange={(open) => set(openAtom, open)}
+      >
+        {list}
+      </Collapsible>
     )
   }
-  return body
+  if (group.id === 'working') {
+    return <Section title={title} tone={group.tone} count={<WorkingCount n={items.length} />}>{list}</Section>
+  }
+  return (
+    <Box border="warning" radius="md" padding="sm">
+      <Section title={title} tone={group.tone} count={<Badge tone={group.tone}>{String(items.length)}</Badge>}>{list}</Section>
+    </Box>
+  )
+}
+
+/** 今の状態のアイコン。状態の欄のものと同じ */
+function stateIcon(task: Task): IconName {
+  if (needsReply(task)) return 'bell'
+  return task.state === 'working' ? 'activity' : 'pause'
+}
+
+/** 印の付いたセッションの欄。いつも見える場所に置くためのものなので、畳めない。聞かれている文は「返事が要る」に出す */
+function BookmarkGroup({ items }: { items: Task[] }) {
+  return (
+    <Section title={m().groupBookmarks} tone="accent" count={<Badge tone="success">{String(items.length)}</Badge>}>
+      <TaskList items={items} place="bookmark" icon={stateIcon} />
+    </Section>
+  )
 }
 
 export default function Panel() {
@@ -363,12 +486,18 @@ export default function Panel() {
   const list = all ?? []
   // 30 秒ごとに取り直して描き直すので、境目をまたいだセッションもそのうちに移る
   const now = Date.now()
+  // 印の付いたセッションは「ブックマーク」に並べる。返事が要るものだけは、見逃さないよう「返事が要る」にも出す
+  const { marked, rest } = splitBookmarked(readBookmarks(), list)
   const byGroup = GROUPS.map((group) => ({
     group,
-    items: list
+    items: (group.id === 'needs' ? list : rest)
       .filter((t) => group.match(t, now))
       .sort((a, b) => b.stateStartedAt - a.stateStartedAt)
   }))
+  const statusGroups = (...ids: string[]) =>
+    byGroup.map(({ group, items }) =>
+      ids.includes(group.id) && items.length > 0 ? <StatusGroup key={group.id} group={group} items={items} /> : null
+    )
 
   return (
     <Stack gap="md">
@@ -389,25 +518,9 @@ export default function Panel() {
         <EmptyState icon="agent" title={m().emptyTitle} description={m().emptyDescription(read(agents).map((a) => a.label))} />
       ) : null}
 
-      {byGroup.map(({ group, items }) => {
-        if (items.length === 0) return null
-        if (group.id === 'recent' || group.id === 'old') {
-          const openAtom = COLLAPSIBLE[group.id]
-          return (
-            <Collapsible
-              key={group.id}
-              title={m().groupCount(m()[group.label], items.length)}
-              // 編集中のセッションが畳んだ欄へ移っても、入力欄と失敗の文が隠れないよう、編集の間は開いて見せる。
-              // 覚えている開閉は書き換えないので、編集が終わると元に戻る
-              open={read(openAtom) || items.some(isEditing)}
-              onChange={(open) => set(openAtom, open)}
-            >
-              <TaskList group={group} items={items} />
-            </Collapsible>
-          )
-        }
-        return <Section key={group.id} group={group} items={items} />
-      })}
+      {statusGroups('needs', 'working')}
+      {marked.length > 0 ? <BookmarkGroup items={marked} /> : null}
+      {statusGroups('recent', 'old')}
     </Stack>
   )
 }

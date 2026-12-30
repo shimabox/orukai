@@ -26,8 +26,10 @@ export function replaceInstalledAgents(next: InstalledAgentsLookup): void {
   installedAgents = next
 }
 
-async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: AgentInfo[]; failedWorkspaces: number }> {
-  const { workspaces } = await orca.host.call('workspace.list', { includeStatus: true })
+async function listTasks(
+  orca: OrcaWorkerApi
+): Promise<{ tasks: Task[]; agents: AgentInfo[]; failedWorkspaces: number; truncated?: boolean }> {
+  const { workspaces, truncated } = await orca.host.call('workspace.list', { includeStatus: true })
   // ターミナルのないワークスペースにはセッションもない
   const targets = workspaces.filter((w) => (w.status?.terminalCount ?? 1) > 0)
 
@@ -85,7 +87,12 @@ async function listTasks(orca: OrcaWorkerApi): Promise<{ tasks: Task[]; agents: 
       task.question = transcript.lastReply ? findQuestion(transcript.lastReply) : null
     })
   )
-  return { tasks: found.map(({ task }) => task), agents: agentInfos(), failedWorkspaces }
+  return {
+    tasks: found.map(({ task }) => task),
+    agents: agentInfos(),
+    failedWorkspaces,
+    ...(truncated === true ? { truncated: true } : {})
+  }
 }
 
 /** この Mac の外の起動先か。'local' と、何も記録していない null（この Mac のフォルダ）のほかは外とみなす */

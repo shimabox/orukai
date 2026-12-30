@@ -67,8 +67,8 @@ declare module 'orca' {
     'start.targets': { output: StartTargets }
     /** エージェントを起動して最初の依頼を送る。タブへは移らない */
     'start.run': { input: StartInput; output: { workspaceId: string; terminalId: string | null } }
-    /** すべてのワークスペースの、対応するエージェントのセッション */
-    'tasks.list': { output: { tasks: Task[]; agents: AgentInfo[]; failedWorkspaces: number } }
+    /** すべてのワークスペースの、対応するエージェントのセッション。truncated は、ワークスペースの一覧が途中で打ち切られたときだけ true で付く */
+    'tasks.list': { output: { tasks: Task[]; agents: AgentInfo[]; failedWorkspaces: number; truncated?: boolean } }
     /** セッションのタブへ移る。ターミナルに移れなければワークスペースを開く */
     'tasks.focus': {
       input: { terminalId: string | null; workspaceId: string }

@@ -57,6 +57,31 @@ export default defineCheck({
       }
     }
   },
+  // 印の付いた場面。b1 は返事が要るので 2 か所に出る。gone は一覧にない印
+  bookmarked: {
+    persisted: {
+      plugin: {
+        bookmarks: [
+          { terminalId: 'b3', sessionId: null },
+          { terminalId: 'gone', sessionId: 's-gone' },
+          { terminalId: 'b1', sessionId: null },
+          { terminalId: 'b2', sessionId: null }
+        ]
+      }
+    },
+    requests: {
+      'tasks.list': () => ({
+        agents: [CLAUDE],
+        failedWorkspaces: 0,
+        tasks: [
+          task('b1', 'PR をレビューする', ['my-app', 'main'], 'done', 3 * MINUTE, 'push してよいですか？'),
+          task('b2', 'テストを直す', ['my-app', 'main'], 'working', 5 * MINUTE),
+          task('b3', '古いブランチの整理', ['my-app', 'main'], 'done', 50 * HOUR),
+          task('b4', '型を直す', ['my-app', 'main'], 'working', 2 * MINUTE)
+        ]
+      })
+    }
+  },
   // README のスクリーンショット用。ワーカーの答えを差し替えて、すべての欄が出る場面を作る
   demo: {
     requests: {
